@@ -279,7 +279,7 @@ export function createBot(): Bot {
       for (let m = 0; m < decision.replies.length; m++) {
         if (m > 0) {
           await ctx.replyWithChatAction('typing');
-          await sleep(1500);
+          await sleep(1000);
         }
         const chunks = splitMessage(decision.replies[m]);
         for (let i = 0; i < chunks.length; i++) {
