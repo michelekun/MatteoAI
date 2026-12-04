@@ -139,6 +139,11 @@ export function createBot(): Bot {
       ? userText.toLowerCase().includes(`@${botUsername}`)
       : false;
     const replyMsg = ctx.message.reply_to_message;
+    // I bot Telegram non possono votare ai sondaggi: ignora sempre i tag/risposte a un sondaggio
+    if (replyMsg?.poll) {
+      console.log(`[Skip poll reply] chat=${chatKey} user=${userId}`);
+      return;
+    }
     const isReplyToBot = replyMsg?.from?.id === ctx.me?.id;
     const isTaggedOnQuotedMessage = Boolean(isMentioned && replyMsg && !isReplyToBot);
     const isAddressedToBot = !isGroup || isMentioned || isReplyToBot;
