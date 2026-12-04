@@ -177,16 +177,10 @@ export function createBot(): Bot {
       }
     }
 
-    const [profile, chatProfile, history, rawState] = await Promise.all([
+    // Registra subito il messaggio ricevuto su Firestore
+    const [profile, rawState] = await Promise.all([
       getUserProfile(userId),
-      isGroup ? getUserProfile(chatKey) : Promise.resolve(null),
-      getRecentMessages(chatKey),
       getConversationState(chatKey),
-    ]);
-    const baseMemory = chatProfile ? chatProfile.baseMemory : profile.baseMemory;
-
-    // Registra sempre ogni messaggio ricevuto su Firestore
-    await Promise.all([
       saveSingleMessage(chatKey, 'user', storedUserText),
       upsertUserInfo(userId, {
         firstName: ctx.from.first_name,
@@ -218,7 +212,28 @@ export function createBot(): Bot {
     const effectiveConversationMode = inConversationMode;
     const activityLevel = romeHour >= 23 || romeHour < 2 ? 'low' : 'normal';
 
-    const decision = await generateReply(storedUserText, history, profile.memories, {
+    // Attendi PRIMA di leggere la cronologia e generare la risposta, così se arrivano più messaggi vicini
+    // Matteo legge sempre la cronologia più aggiornata e non si contraddice
+    const delayMs = getRandomDelayMs(
+      effectiveConversationMode || isWithinOneMinuteWindow
+    );
+    await sleep(delayMs);
+
+    const [freshHistoryRaw, chatProfile] = await Promise.all([
+      getRecentMessages(chatKey),
+      isGroup ? getUserProfile(chatKey) : Promise.resolve(null),
+    ]);
+    // Rimuove l'eventuale ultima copia del messaggio corrente appena salvato su Firestore per non duplicarlo nel prompt
+    const freshHistory = [...freshHistoryRaw];
+    const lastIdx = freshHistory.findLastIndex(
+      (m) => m.role === 'user' && m.text === storedUserText
+    );
+    if (lastIdx !== -1) {
+      freshHistory.splice(lastIdx, 1);
+    }
+    const baseMemory = chatProfile ? chatProfile.baseMemory : profile.baseMemory;
+
+    const decision = await generateReply(storedUserText, freshHistory, profile.memories, {
       userName: ctx.from.first_name,
       isGroup,
       isAddressedToBot,
@@ -253,13 +268,9 @@ export function createBot(): Bot {
       return;
     }
 
-    const delayMs = getRandomDelayMs(
-      effectiveConversationMode || isWithinOneMinuteWindow
-    );
     console.log(
-      `[Reply scheduled] chat=${chatKey} user=${userId} delay=${Math.round(delayMs / 1000)}s streak=${activeStreakRemaining} conv=${effectiveConversationMode} win1m=${isWithinOneMinuteWindow} reason=${decision.reason}`
+      `[Replying] chat=${chatKey} user=${userId} delay=${Math.round(delayMs / 1000)}s streak=${activeStreakRemaining} conv=${effectiveConversationMode} win1m=${isWithinOneMinuteWindow} reason=${decision.reason}`
     );
-    await sleep(delayMs);
 
     await ctx.replyWithChatAction('typing');
     await sleep(2000);
