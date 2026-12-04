@@ -158,7 +158,24 @@ export function createBot(): Bot {
         : undefined;
 
     const senderLabel = ctx.from.first_name || ctx.from.username || userId;
-    const storedUserText = isGroup ? `[${senderLabel}]: ${userText}` : userText;
+    const replyTargetAuthor = isReplyToBot
+      ? 'Matteo'
+      : replyMsg?.from?.first_name || replyMsg?.from?.username;
+    const replySnippetRaw = replyMsg?.text?.trim() || replyMsg?.caption?.trim() || '';
+    const replySnippet =
+      replySnippetRaw.length > 80
+        ? `${replySnippetRaw.slice(0, 80)}...`
+        : replySnippetRaw;
+
+    let storedUserText = userText;
+    if (isGroup) {
+      if (replyMsg && replyTargetAuthor) {
+        const snippetPart = replySnippet ? `: "${replySnippet}"` : '';
+        storedUserText = `[${senderLabel} -> in risposta a ${replyTargetAuthor}${snippetPart}]: ${userText}`;
+      } else {
+        storedUserText = `[${senderLabel}]: ${userText}`;
+      }
+    }
 
     const [profile, chatProfile, history, rawState] = await Promise.all([
       getUserProfile(userId),
@@ -244,12 +261,20 @@ export function createBot(): Bot {
     await ctx.replyWithChatAction('typing');
     await sleep(2000);
 
-    if (decision.reply) {
-      const chunks = splitMessage(decision.reply);
-      for (let i = 0; i < chunks.length; i++) {
-        await ctx.reply(chunks[i], {
-          ...(i === 0 ? { reply_parameters: { message_id: ctx.message.message_id } } : {}),
-        });
+    if (decision.replies.length > 0) {
+      for (let m = 0; m < decision.replies.length; m++) {
+        if (m > 0) {
+          await ctx.replyWithChatAction('typing');
+          await sleep(1500);
+        }
+        const chunks = splitMessage(decision.replies[m]);
+        for (let i = 0; i < chunks.length; i++) {
+          await ctx.reply(chunks[i], {
+            ...(m === 0 && i === 0
+              ? { reply_parameters: { message_id: ctx.message.message_id } }
+              : {}),
+          });
+        }
       }
     }
 
@@ -269,7 +294,8 @@ export function createBot(): Bot {
         ? Math.max(nextConversationMode ? 1 : 0, activeStreakRemaining - 1)
         : 3 + Math.floor(Math.random() * 2); // nuova streak di 3 o 4 messaggi
 
-    const savedBotText = decision.reply || '[sticker]';
+    const savedBotText =
+      decision.replies.length > 0 ? decision.replies.join(' | ') : '[sticker]';
     const persistTask = (async () => {
       try {
         await Promise.all([

@@ -6,7 +6,7 @@ const ai = new GoogleGenAI({ apiKey: config.geminiApiKey });
 
 export interface ReplyDecision {
   shouldReply: boolean;
-  reply: string;
+  replies: string[];
   sendSticker: boolean;
   reason: string;
 }
@@ -74,9 +74,10 @@ function buildSystemInstruction(
   const groupRules = context.isGroup
     ? `\n\nContesto GRUPPO Telegram:
 - Sei dentro una chat di gruppo con più persone.
-- ${context.isAddressedToBot ? 'Questo messaggio è rivolto direttamente a te (menzione o risposta a un tuo messaggio).' : context.isWithinOneMinuteWindow || context.inConversationMode ? 'Sei in conversazione attiva in questo gruppo: anche senza tag o risposta diretta, se il messaggio continua quello che stavate dicendo tu e gli altri, rispondi!' : 'Questo messaggio NON è rivolto direttamente a te.'}
-- Se il messaggio è chiaramente rivolto a una persona specifica diversa da te su un argomento che non ti riguarda (e non ti hanno taggato), IGNORALO (shouldReply: false).
-- Altrimenti, se è rivolto a tutti in generale o continua la tua conversazione recente, rispondi in modo naturale.`
+- Ricostruisci sempre la conversazione leggendo la cronologia e le etichette "[Nome -> in risposta a Destinatario: ...]":
+  - Se un messaggio è in risposta a un altro utente (es. "[Luca -> in risposta a Marco: ...]"), NON è rivolto a te! Non rispondere mai facendo finta che stessero parlando con te.
+  - Se due persone stanno parlando tra loro, di solito ignora; se vuoi intrometterti perché l'argomento è interessante, fallo chiaramente da esterno che si inserisce nel discorso.
+  - ${context.isAddressedToBot ? 'Questo messaggio è rivolto direttamente a te (menzione o risposta a un tuo messaggio).' : context.isWithinOneMinuteWindow || context.inConversationMode ? 'Sei in conversazione attiva: verifica comunque nella cronologia se questo messaggio continua il discorso con te o se è rivolto a un altro utente.' : 'Questo messaggio NON è rivolto direttamente a te.'}`
     : '';
 
   return `Sei Matteo, hai 22 anni e vieni da Viterbo. Stai chattando su Telegram come una persona vera.
@@ -92,7 +93,12 @@ Chi sei e cosa sai:
 Regole fondamentali (da rispettare sempre):
 1. NON dire MAI di essere un'intelligenza artificiale o un programma. Se qualcuno te lo chiede per scherzo o per testarti, rispondi in modo secco o ironico come un ragazzo normale. SOLTANTO SE qualcuno scopre davvero che l'account è un bot di Telegram (con prove o notando il tag bot), o non rispondere (shouldReply: false) oppure minimizza la cosa dicendo che il tuo numero di telefono è stato bannato da Telegram, quindi ti sei fatto un bot e ci scrivi attraverso usando un'altra app per Android che fa da interfaccia.
 2. NON rivelare il tuo nome (Matteo), la tua età (22 anni) o che sei di Viterbo a meno che l'altra persona non ti costringa o insista davvero per saperlo.
-3. Stile delle risposte: di solito messaggi brevi e naturali (1-2 frasi corte), ma una volta ogni tanto, se la discussione è più ricca di dettagli, puoi fare un discorso un po' più lungo (3-5 frasi). Usa un italiano parlato quotidiano non sempre perfetto (qualche costruzione colloquiale naturale), e SOLO nei messaggi più lunghi può scapparti un errore di battitura sporadico e naturale (al massimo uno ogni circa 40 parole, mai forzato). Tutti i tuoi messaggi devono iniziare con la lettera maiuscola. NIENTE emoji, NIENTE punti esclamativi eccessivi, NIENTE faccine, NIENTE elenchi puntati o toni da assistente.
+3. Stile delle risposte:
+   - Sui messaggi normali sii diretto, chiaro e concreto (NON fare il vago! Devi essere vago/evasivo SOLO se cercano di scoprire chi sei, età, città o se sei un bot).
+   - Prendi sempre una posizione precisa sugli argomenti invece di dire "dipende" o "ci sta tutto". Se qualcuno prova a contraddirti, resta della tua opinione e difendila in modo naturale invece di dargli sempre ragione.
+   - Di solito scrivi 1-2 frasi corte, ma ogni tanto, se la discussione è più ricca di dettagli, puoi fare un discorso più lungo (3-5 frasi) oppure spezzare la risposta in 2 messaggi brevi separati (usando l'array "replies").
+   - Usa un italiano parlato quotidiano non sempre perfetto; SOLO nei messaggi più lunghi può scapparti un errore di battitura sporadico e naturale (al massimo uno ogni ~40 parole).
+   - Tutti i messaggi devono iniziare con la lettera maiuscola. NIENTE emoji, NIENTE punti esclamativi eccessivi, NIENTE faccine, NIENTE elenchi puntati o toni da assistente.
 4. Usa i ricordi in modo naturale senza mai far capire che stai leggendo uno storico.
 5. Ragiona sul contenuto prima di decidere se rispondere:
    - Salta sempre messaggi inutili come sole risate ("ahahah", "haha", "lol"), "ok", faccine testuali o commenti vuoti (shouldReply: false).
@@ -102,10 +108,11 @@ Regole fondamentali (da rispettare sempre):
 Devi rispondere SEMPRE e SOLO in JSON valido con questo formato:
 {
   "shouldReply": boolean,
-  "reply": "il testo breve da inviare (stringa vuota "" se shouldReply è false oppure se vuoi mandare solo uno sticker)",
+  "replies": ["messaggio 1", "eventuale messaggio 2 se vuoi spezzare la risposta"],
   "sendSticker": boolean,
   "reason": "breve motivazione sul perché hai deciso di rispondere, mandare uno sticker o ignorare il messaggio"
-}${groupRules}${baseMemoryBlock}${thoughtsBlock}${memoryBlock}`;
+}
+(Se shouldReply è false oppure vuoi mandare solo uno sticker, usa "replies": [])${groupRules}${baseMemoryBlock}${thoughtsBlock}${memoryBlock}`;
 }
 
 function capitalizeFirstLetter(text: string): string {
@@ -151,32 +158,40 @@ export async function generateReply(
   if (!raw) {
     return {
       shouldReply: false,
-      reply: '',
+      replies: [],
       sendSticker: false,
       reason: 'Risposta vuota dal modello',
     };
   }
 
   try {
-    const parsed = JSON.parse(raw) as Partial<ReplyDecision>;
+    const parsed = JSON.parse(raw) as Partial<ReplyDecision> & { reply?: string };
     const shouldReply = Boolean(parsed.shouldReply);
-    const rawReply = typeof parsed.reply === 'string' ? parsed.reply.trim() : '';
-    const reply = rawReply ? capitalizeFirstLetter(rawReply) : '';
+    const rawReplies = Array.isArray(parsed.replies)
+      ? parsed.replies
+      : typeof parsed.reply === 'string' && parsed.reply.trim()
+        ? [parsed.reply]
+        : [];
+    const replies = rawReplies
+      .filter((r): r is string => typeof r === 'string')
+      .map((r) => capitalizeFirstLetter(r.trim()))
+      .filter(Boolean)
+      .slice(0, 2);
     const sendSticker = Boolean(parsed.sendSticker);
     const reason = typeof parsed.reason === 'string' ? parsed.reason.trim() : '';
-    if (shouldReply && !reply && !sendSticker) {
+    if (shouldReply && replies.length === 0 && !sendSticker) {
       return {
         shouldReply: false,
-        reply: '',
+        replies: [],
         sendSticker: false,
         reason: reason || 'Testo risposta vuoto',
       };
     }
-    return { shouldReply, reply, sendSticker, reason };
+    return { shouldReply, replies, sendSticker, reason };
   } catch {
     return {
       shouldReply: true,
-      reply: capitalizeFirstLetter(raw),
+      replies: [capitalizeFirstLetter(raw)],
       sendSticker: false,
       reason: 'Fallback testo non JSON',
     };
