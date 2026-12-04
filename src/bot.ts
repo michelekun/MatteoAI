@@ -12,17 +12,19 @@ import {
 import { extractAndUpdateMemories, generateReply } from './services/gemini.js';
 
 const TELEGRAM_MAX_LENGTH = 4096;
-const MIN_DELAY_MS = 30_000;
+const MIN_DELAY_LOCAL_MS = 30_000;
 const MAX_DELAY_LOCAL_MS = 300_000; // 5 minuti in locale / VPS
-const MAX_DELAY_VERCEL_MS = 45_000; // max 45s su Vercel (limite funzione 60s)
+const MIN_DELAY_VERCEL_MS = 15_000;
+const MAX_DELAY_VERCEL_MS = 35_000; // 15-35s su Vercel per restare sotto il limite di 60s
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function getRandomDelayMs(): number {
+  const minMs = config.isVercel ? MIN_DELAY_VERCEL_MS : MIN_DELAY_LOCAL_MS;
   const maxMs = config.isVercel ? MAX_DELAY_VERCEL_MS : MAX_DELAY_LOCAL_MS;
-  return Math.floor(Math.random() * (maxMs - MIN_DELAY_MS + 1)) + MIN_DELAY_MS;
+  return Math.floor(Math.random() * (maxMs - minMs + 1)) + minMs;
 }
 
 function splitMessage(text: string): string[] {

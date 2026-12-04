@@ -8,7 +8,10 @@ export default async function (req: IncomingMessage, res: ServerResponse) {
     if (!handler) {
       const { createBot } = await import('../src/bot.js');
       const bot = createBot();
-      handler = webhookCallback(bot, 'http');
+      handler = webhookCallback(bot, 'http', {
+        timeoutMilliseconds: 55_000,
+        onTimeout: 'return',
+      });
     }
     await handler(req, res);
   } catch (err) {
