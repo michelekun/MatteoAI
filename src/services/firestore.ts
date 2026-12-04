@@ -15,14 +15,33 @@ export interface UserProfile {
   memories: string[];
 }
 
+function parseServiceAccount(raw: string): Record<string, string> {
+  const trimmed = raw.trim();
+  if (trimmed.startsWith('{')) {
+    return JSON.parse(trimmed) as Record<string, string>;
+  }
+  const decoded = Buffer.from(trimmed, 'base64').toString('utf-8');
+  return JSON.parse(decoded) as Record<string, string>;
+}
+
 function initFirebase() {
   if (getApps().length > 0) {
     return;
   }
 
   if (config.firebaseServiceAccountJson) {
-    const serviceAccount = JSON.parse(config.firebaseServiceAccountJson);
+    const serviceAccount = parseServiceAccount(config.firebaseServiceAccountJson);
     initializeApp({ credential: cert(serviceAccount) });
+    return;
+  }
+
+  const projectId = process.env.FIREBASE_PROJECT_ID?.trim();
+  const clientEmail = process.env.FIREBASE_CLIENT_EMAIL?.trim();
+  const privateKey = process.env.FIREBASE_PRIVATE_KEY?.replace(/\\n/g, '\n');
+  if (projectId && clientEmail && privateKey) {
+    initializeApp({
+      credential: cert({ projectId, clientEmail, privateKey }),
+    });
     return;
   }
 
