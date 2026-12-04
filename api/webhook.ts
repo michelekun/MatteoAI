@@ -1,12 +1,12 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { webhookCallback } from 'grammy';
-import { createBot } from '../src/bot.js';
 
 let handler: ((req: IncomingMessage, res: ServerResponse) => Promise<void>) | null = null;
 
 export default async function (req: IncomingMessage, res: ServerResponse) {
   try {
     if (!handler) {
+      const { createBot } = await import('../src/bot.js');
       const bot = createBot();
       handler = webhookCallback(bot, 'http');
     }
@@ -15,7 +15,8 @@ export default async function (req: IncomingMessage, res: ServerResponse) {
     console.error('[Webhook fatal error]', err);
     if (!res.headersSent) {
       res.statusCode = 500;
-      res.end('Internal Server Error');
+      const msg = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+      res.end(`Webhook error: ${msg}`);
     }
   }
 }
