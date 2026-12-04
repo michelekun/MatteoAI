@@ -225,11 +225,11 @@ export function createBot(): Bot {
     ]);
     // Rimuove l'eventuale ultima copia del messaggio corrente appena salvato su Firestore per non duplicarlo nel prompt
     const freshHistory = [...freshHistoryRaw];
-    const lastIdx = freshHistory.findLastIndex(
-      (m) => m.role === 'user' && m.text === storedUserText
-    );
-    if (lastIdx !== -1) {
-      freshHistory.splice(lastIdx, 1);
+    for (let i = freshHistory.length - 1; i >= 0; i--) {
+      if (freshHistory[i]?.role === 'user' && freshHistory[i]?.text === storedUserText) {
+        freshHistory.splice(i, 1);
+        break;
+      }
     }
     const baseMemory = chatProfile ? chatProfile.baseMemory : profile.baseMemory;
 
