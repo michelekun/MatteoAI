@@ -24,6 +24,20 @@ function parseServiceAccount(raw: string): Record<string, string> {
   return JSON.parse(decoded) as Record<string, string>;
 }
 
+function normalizePrivateKey(raw: string): string {
+  const key = raw.trim().replace(/^["']|["']$/g, '').replace(/\\n/g, '\n').trim();
+  const begin = '-----BEGIN PRIVATE KEY-----';
+  const end = '-----END PRIVATE KEY-----';
+  if (key.includes(begin) && key.includes(end)) {
+    const body = key
+      .slice(key.indexOf(begin) + begin.length, key.indexOf(end))
+      .replace(/\s+/g, '');
+    const lines = body.match(/.{1,64}/g)?.join('\n') ?? body;
+    return `${begin}\n${lines}\n${end}\n`;
+  }
+  return key;
+}
+
 function initFirebase() {
   if (getApps().length > 0) {
     return;
@@ -37,8 +51,9 @@ function initFirebase() {
 
   const projectId = process.env.FIREBASE_PROJECT_ID?.trim();
   const clientEmail = process.env.FIREBASE_CLIENT_EMAIL?.trim();
-  const privateKey = process.env.FIREBASE_PRIVATE_KEY?.replace(/\\n/g, '\n');
-  if (projectId && clientEmail && privateKey) {
+  const rawPrivateKey = process.env.FIREBASE_PRIVATE_KEY;
+  if (projectId && clientEmail && rawPrivateKey) {
+    const privateKey = normalizePrivateKey(rawPrivateKey);
     initializeApp({
       credential: cert({ projectId, clientEmail, privateKey }),
     });
