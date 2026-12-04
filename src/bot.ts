@@ -183,17 +183,17 @@ export function createBot(): Bot {
     const stateExpired =
       rawState.lastBotReplyAtMs > 0 && nowMs - rawState.lastBotReplyAtMs > STREAK_EXPIRY_MS;
     const activeStreakRemaining = stateExpired ? 0 : rawState.activeStreakRemaining;
-    const repliedWithinOneMinute =
-      isReplyToBot &&
+    const isWithinOneMinuteWindow =
       rawState.lastBotReplyAtMs > 0 &&
       nowMs - rawState.lastBotReplyAtMs <= CONVERSATION_REPLY_WINDOW_MS;
     const inConversationMode =
       !stateExpired &&
       (rawState.inConversationMode ||
-        (activeStreakRemaining > 0 && repliedWithinOneMinute));
+        (activeStreakRemaining > 0 && isWithinOneMinuteWindow && isReplyToBot));
 
-    // Se qualcuno è in modalità conversazione ma scrive rivolto ad altri nel gruppo, non entra
-    const effectiveConversationMode = inConversationMode && isAddressedToBot;
+    // Entro 1 minuto legge tutti i messaggi; fuori dalla finestra richiede almeno che sia rivolto a lui se già in conversation mode
+    const effectiveConversationMode =
+      inConversationMode && (isAddressedToBot || isWithinOneMinuteWindow);
     const activityLevel = romeHour >= 23 || romeHour < 2 ? 'low' : 'normal';
 
     const decision = await generateReply(storedUserText, history, profile.memories, {
@@ -205,6 +205,7 @@ export function createBot(): Bot {
       activityLevel,
       activeStreakRemaining,
       inConversationMode: effectiveConversationMode,
+      isWithinOneMinuteWindow,
       thoughts: profile.thoughts,
       baseMemory,
     });
@@ -229,9 +230,11 @@ export function createBot(): Bot {
       return;
     }
 
-    const delayMs = getRandomDelayMs(effectiveConversationMode);
+    const delayMs = getRandomDelayMs(
+      effectiveConversationMode || isWithinOneMinuteWindow
+    );
     console.log(
-      `[Reply scheduled] chat=${chatKey} user=${userId} delay=${Math.round(delayMs / 1000)}s streak=${activeStreakRemaining} conv=${effectiveConversationMode} reason=${decision.reason}`
+      `[Reply scheduled] chat=${chatKey} user=${userId} delay=${Math.round(delayMs / 1000)}s streak=${activeStreakRemaining} conv=${effectiveConversationMode} win1m=${isWithinOneMinuteWindow} reason=${decision.reason}`
     );
     await sleep(delayMs);
 
@@ -257,9 +260,10 @@ export function createBot(): Bot {
     }
 
     // Calcola nuovo stato della streak / modalità conversazione
+    const nextConversationMode = effectiveConversationMode || isWithinOneMinuteWindow;
     const nextStreak =
       activeStreakRemaining > 0
-        ? Math.max(effectiveConversationMode ? 1 : 0, activeStreakRemaining - 1)
+        ? Math.max(nextConversationMode ? 1 : 0, activeStreakRemaining - 1)
         : 3 + Math.floor(Math.random() * 2); // nuova streak di 3 o 4 messaggi
 
     const savedBotText = decision.reply || '[sticker]';
@@ -270,7 +274,7 @@ export function createBot(): Bot {
           updateConversationState(chatKey, {
             activeStreakRemaining: nextStreak,
             lastBotReplyAtMs: Date.now(),
-            inConversationMode: effectiveConversationMode,
+            inConversationMode: nextConversationMode,
           }),
         ]);
         const updated = await extractAndUpdateMemories(

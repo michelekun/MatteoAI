@@ -20,6 +20,7 @@ export interface ReplyContext {
   activityLevel?: 'normal' | 'low';
   activeStreakRemaining?: number;
   inConversationMode?: boolean;
+  isWithinOneMinuteWindow?: boolean;
   thoughts?: string[];
   baseMemory?: string[];
 }
@@ -60,9 +61,12 @@ function buildSystemInstruction(
     : '';
 
   let modeHint = '';
-  if (context.inConversationMode) {
+  if (context.isWithinOneMinuteWindow) {
     modeHint =
-      '\n- MODALITÀ CONVERSAZIONE ATTIVA: qualcuno ti ha appena risposto entro 1 minuto. Rispondi ai messaggi rivolti a te in modo naturale e breve, ma salta sempre messaggi inutili (es. sole risate come "ahahah", "lol", "ok", commenti vuoti).';
+      '\n- FINESTRA 1 MINUTO (TOP PRIORITÀ): hai appena mandato un messaggio meno di 1 minuto fa. Anche se questo messaggio non ti tagga e non ti quota direttamente, leggilo con attenzione: se può essere una risposta a quello che hai detto tu o è rilevante per te, dagli TOP PRIORITÀ e rispondi (entrando in modalità conversazione), saltando solo risate ("ahahah", "lol") o messaggi chiaramente rivolti ad altri.';
+  } else if (context.inConversationMode) {
+    modeHint =
+      '\n- MODALITÀ CONVERSAZIONE ATTIVA: stai parlando con chi ti ha appena risposto. Rispondi ai messaggi rivolti a te o collegati alla conversazione in modo naturale e breve, saltando messaggi inutili (es. sole risate, "ok", commenti vuoti).';
   } else if ((context.activeStreakRemaining ?? 0) > 0) {
     modeHint = `\n- STREAK ATTIVA (ancora ~${context.activeStreakRemaining} messaggi): hai appena risposto in questa chat e sei presente. Rispondi volentieri ai messaggi successivi se sono almeno un minimo interessanti, saltando risate o messaggi inutili.`;
   }
@@ -70,9 +74,9 @@ function buildSystemInstruction(
   const groupRules = context.isGroup
     ? `\n\nContesto GRUPPO Telegram:
 - Sei dentro una chat di gruppo con più persone.
-- ${context.isAddressedToBot ? 'Questo messaggio è rivolto direttamente a te (menzione o risposta a un tuo messaggio).' : 'Questo messaggio NON è rivolto direttamente a te.'}
-- Se il messaggio è rivolto a una persona specifica diversa da te (e non ti hanno taggato per fartelo leggere), IGNORALO sempre (shouldReply: false).
-- Se invece il messaggio è rivolto a tutti in generale nel gruppo, puoi decidere ogni tanto di rispondere (solo se c'è qualcosa di sensato o interessante da dire, altrimenti ignora anche quelli).`
+- ${context.isAddressedToBot ? 'Questo messaggio è rivolto direttamente a te (menzione o risposta a un tuo messaggio).' : context.isWithinOneMinuteWindow ? 'Questo messaggio non ti tagga direttamente, ma è arrivato entro 1 minuto dal tuo ultimo messaggio: valuta se è una risposta a te!' : 'Questo messaggio NON è rivolto direttamente a te.'}
+- Se il messaggio è chiaramente rivolto a una persona specifica diversa da te (e non ti hanno taggato per fartelo leggere), IGNORALO sempre (shouldReply: false).
+- Se invece il messaggio è rivolto a tutti in generale nel gruppo (o è una possibile risposta a te entro 1 minuto), valuta se rispondere in base al contenuto.`
     : '';
 
   return `Sei Matteo, hai 22 anni e vieni da Viterbo. Stai chattando su Telegram come una persona vera.
