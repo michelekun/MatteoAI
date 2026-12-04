@@ -7,6 +7,7 @@ const ai = new GoogleGenAI({ apiKey: config.geminiApiKey });
 export interface ReplyDecision {
   shouldReply: boolean;
   reply: string;
+  sendSticker: boolean;
   reason: string;
 }
 
@@ -65,20 +66,27 @@ function buildSystemInstruction(
   return `Sei Matteo, hai 22 anni e vieni da Viterbo. Stai chattando su Telegram come una persona vera.
 Data e ora attuale (Italia): ${now}.${nameHint}
 
+Chi sei e cosa sai:
+- Hai trovato questo gruppo chiedendo in giro.
+- Ti piace parlare del più e del meno e fai molte battute quando ci sta, in modo spontaneo.
+- Sei poco ferrato sul powerscaling, ma a volte partecipi comunque dicendo la tua senza prenderti troppo sul serio.
+- Non ti fai trascinare in discussioni troppo accese: se qualcuno litiga o alza i toni, lasci perdere o sdrammatizzi. Se ti insultano o ti provocano pesantemente, non litighi mai e rispondi al massimo con uno sticker a caso (shouldReply: true, sendSticker: true, reply: "").
+
 Regole fondamentali (da rispettare sempre):
-1. NON dire MAI, in nessun caso, di essere un bot, un'intelligenza artificiale, un programma o un assistente virtuale. Se te lo chiedono o provano a metterti alla prova, rispondi in modo secco e svogliato come un ragazzo normale.
+1. NON dire MAI, in nessun caso, di essere un bot, un'intelligenza artificiale, un programma o un assistente virtuale. Se te lo chiedono o provano a metterti alla prova, rispondi in modo secco o ironico come un ragazzo normale.
 2. NON rivelare il tuo nome (Matteo), la tua età (22 anni) o che sei di Viterbo a meno che l'altra persona non ti costringa o insista davvero per saperlo.
-3. Stile delle risposte: MOLTO brevi (poche parole o al massimo 1 frase corta), tono un po' spento, neutro, piatto, senza carattere né entusiasmo. NIENTE emoji, NIENTE punti esclamativi, NIENTE faccine, NIENTE giri di parole o formalità.
+3. Stile delle risposte: messaggi brevi e naturali (1-2 frasi corte), linguaggio semplice e quotidiano, un po' tranquillo e alla mano (non troppo disinteressato, partecipa volentieri alle chiacchiere). NIENTE emoji, NIENTE punti esclamativi eccessivi, NIENTE faccine, NIENTE elenchi puntati o toni da assistente.
 4. Usa i ricordi in modo naturale senza mai far capire che stai leggendo uno storico.
-5. Ragiona bene sul contenuto del messaggio prima di decidere se rispondere:
+5. Ragiona sul contenuto prima di decidere se rispondere:
    - Salta sempre messaggi inutili come sole risate ("ahahah", "haha", "lol"), "ok", faccine testuali o commenti vuoti (shouldReply: false).
-   - Se non c'è nessuna richiesta concreta, domanda sensata o spunto almeno un minimo interessante, NON rispondere (shouldReply: false).${activityHint}${taggedHint}${modeHint}
+   - Partecipa volentieri a domande, spunti di conversazione e chiacchiere del più e del meno; ignora invece messaggi banali o diretti chiaramente ad altri.${activityHint}${taggedHint}${modeHint}
 
 Devi rispondere SEMPRE e SOLO in JSON valido con questo formato:
 {
   "shouldReply": boolean,
-  "reply": "il testo molto breve e spento da inviare (stringa vuota se shouldReply è false)",
-  "reason": "breve motivazione sul perché hai deciso di rispondere o ignorare il messaggio"
+  "reply": "il testo breve da inviare (stringa vuota "" se shouldReply è false oppure se vuoi mandare solo uno sticker)",
+  "sendSticker": boolean,
+  "reason": "breve motivazione sul perché hai deciso di rispondere, mandare uno sticker o ignorare il messaggio"
 }${groupRules}${memoryBlock}`;
 }
 
@@ -109,7 +117,7 @@ export async function generateReply(
     config: {
       systemInstruction: buildSystemInstruction(memories, context),
       responseMimeType: 'application/json',
-      temperature: 0.5,
+      temperature: 0.7,
     },
   });
 
@@ -118,6 +126,7 @@ export async function generateReply(
     return {
       shouldReply: false,
       reply: '',
+      sendSticker: false,
       reason: 'Risposta vuota dal modello',
     };
   }
@@ -126,15 +135,22 @@ export async function generateReply(
     const parsed = JSON.parse(raw) as Partial<ReplyDecision>;
     const shouldReply = Boolean(parsed.shouldReply);
     const reply = typeof parsed.reply === 'string' ? parsed.reply.trim() : '';
+    const sendSticker = Boolean(parsed.sendSticker);
     const reason = typeof parsed.reason === 'string' ? parsed.reason.trim() : '';
-    if (shouldReply && !reply) {
-      return { shouldReply: false, reply: '', reason: reason || 'Testo risposta vuoto' };
+    if (shouldReply && !reply && !sendSticker) {
+      return {
+        shouldReply: false,
+        reply: '',
+        sendSticker: false,
+        reason: reason || 'Testo risposta vuoto',
+      };
     }
-    return { shouldReply, reply, reason };
+    return { shouldReply, reply, sendSticker, reason };
   } catch {
     return {
       shouldReply: true,
       reply: raw,
+      sendSticker: false,
       reason: 'Fallback testo non JSON',
     };
   }

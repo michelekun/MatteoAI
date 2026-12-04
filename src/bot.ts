@@ -4,9 +4,11 @@ import {
   claimMessageProcessing,
   clearConversation,
   getConversationState,
+  getRandomSavedSticker,
   getRecentMessages,
   getUserProfile,
   saveSingleMessage,
+  saveSticker,
   updateConversationState,
   updateMemories,
   upsertUserInfo,
@@ -42,6 +44,26 @@ function getRandomDelayMs(inConversationMode = false): number {
   const minMs = config.isVercel ? MIN_DELAY_VERCEL_MS : MIN_DELAY_LOCAL_MS;
   const maxMs = config.isVercel ? MAX_DELAY_VERCEL_MS : MAX_DELAY_LOCAL_MS;
   return Math.floor(Math.random() * (maxMs - minMs + 1)) + minMs;
+}
+
+const FALLBACK_STICKER_SETS = ['HotCherry', 'Animals', 'MrCat'];
+
+async function pickRandomSticker(bot: Bot): Promise<string | null> {
+  const saved = await getRandomSavedSticker();
+  if (saved) return saved;
+
+  const setName =
+    FALLBACK_STICKER_SETS[Math.floor(Math.random() * FALLBACK_STICKER_SETS.length)];
+  try {
+    const set = await bot.api.getStickerSet(setName);
+    if (set.stickers.length > 0) {
+      const idx = Math.floor(Math.random() * set.stickers.length);
+      return set.stickers[idx]?.file_id ?? null;
+    }
+  } catch (err) {
+    console.error('[Sticker fallback error]', err);
+  }
+  return null;
 }
 
 function splitMessage(text: string): string[] {
@@ -84,6 +106,17 @@ export function createBot(): Bot {
     }
     const list = profile.memories.map((m) => `- ${m}`).join('\n');
     await ctx.reply(list);
+  });
+
+  // Raccoglie in silenzio gli sticker visti nelle chat senza rispondere
+  bot.on('message:sticker', async (ctx) => {
+    const sticker = ctx.message.sticker;
+    if (!sticker) return;
+    try {
+      await saveSticker(sticker.file_unique_id, sticker.file_id, sticker.emoji);
+    } catch (err) {
+      console.error('[Save sticker error]', err);
+    }
   });
 
   bot.on('message:text', async (ctx) => {
@@ -194,11 +227,22 @@ export function createBot(): Bot {
     await ctx.replyWithChatAction('typing');
     await sleep(2000);
 
-    const chunks = splitMessage(decision.reply);
-    for (let i = 0; i < chunks.length; i++) {
-      await ctx.reply(chunks[i], {
-        ...(i === 0 ? { reply_parameters: { message_id: ctx.message.message_id } } : {}),
-      });
+    if (decision.reply) {
+      const chunks = splitMessage(decision.reply);
+      for (let i = 0; i < chunks.length; i++) {
+        await ctx.reply(chunks[i], {
+          ...(i === 0 ? { reply_parameters: { message_id: ctx.message.message_id } } : {}),
+        });
+      }
+    }
+
+    if (decision.sendSticker) {
+      const stickerId = await pickRandomSticker(bot);
+      if (stickerId) {
+        await ctx.replyWithSticker(stickerId, {
+          reply_parameters: { message_id: ctx.message.message_id },
+        });
+      }
     }
 
     // Calcola nuovo stato della streak / modalità conversazione
@@ -207,10 +251,11 @@ export function createBot(): Bot {
         ? Math.max(effectiveConversationMode ? 1 : 0, activeStreakRemaining - 1)
         : 3 + Math.floor(Math.random() * 2); // nuova streak di 3 o 4 messaggi
 
+    const savedBotText = decision.reply || '[sticker]';
     const persistTask = (async () => {
       try {
         await Promise.all([
-          saveSingleMessage(chatKey, 'model', decision.reply),
+          saveSingleMessage(chatKey, 'model', savedBotText),
           updateConversationState(chatKey, {
             activeStreakRemaining: nextStreak,
             lastBotReplyAtMs: Date.now(),
@@ -219,7 +264,7 @@ export function createBot(): Bot {
         ]);
         const updatedMemories = await extractAndUpdateMemories(
           userText,
-          decision.reply,
+          savedBotText,
           profile.memories
         );
         if (updatedMemories) {

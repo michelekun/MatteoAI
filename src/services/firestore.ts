@@ -86,6 +86,30 @@ initFirebase();
 const db = getFirestore();
 
 const usersCollection = db.collection('users');
+const stickersCollection = db.collection('stickers');
+
+export async function saveSticker(
+  fileUniqueId: string,
+  fileId: string,
+  emoji?: string
+): Promise<void> {
+  await stickersCollection.doc(fileUniqueId).set(
+    {
+      fileId,
+      emoji: emoji ?? '',
+      updatedAt: FieldValue.serverTimestamp(),
+    },
+    { merge: true }
+  );
+}
+
+export async function getRandomSavedSticker(): Promise<string | null> {
+  const snapshot = await stickersCollection.limit(50).get();
+  if (snapshot.empty) return null;
+  const idx = Math.floor(Math.random() * snapshot.docs.length);
+  const data = snapshot.docs[idx]?.data();
+  return typeof data?.fileId === 'string' ? data.fileId : null;
+}
 
 export async function getUserProfile(userId: string): Promise<UserProfile> {
   const doc = await usersCollection.doc(userId).get();
