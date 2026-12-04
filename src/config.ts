@@ -14,7 +14,7 @@ const credentialsEnv = process.env.GOOGLE_APPLICATION_CREDENTIALS?.trim();
 export const config = {
   telegramBotToken: requireEnv('TELEGRAM_BOT_TOKEN'),
   geminiApiKey: requireEnv('GEMINI_API_KEY'),
-  geminiModel: process.env.GEMINI_MODEL?.trim() || 'gemini-2.5-flash',
+  geminiModel: process.env.GEMINI_MODEL?.trim() || 'gemini-3.5-flash-lite',
   firebaseServiceAccountJson: process.env.FIREBASE_SERVICE_ACCOUNT?.trim(),
   firebaseCredentialsPath: credentialsEnv
     ? path.resolve(process.cwd(), credentialsEnv)
