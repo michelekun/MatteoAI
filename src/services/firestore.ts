@@ -28,14 +28,13 @@ function normalizePrivateKey(raw: string): string {
   const key = raw.trim().replace(/^["']|["']$/g, '').replace(/\\n/g, '\n').trim();
   const begin = '-----BEGIN PRIVATE KEY-----';
   const end = '-----END PRIVATE KEY-----';
-  if (key.includes(begin) && key.includes(end)) {
-    const body = key
-      .slice(key.indexOf(begin) + begin.length, key.indexOf(end))
-      .replace(/\s+/g, '');
-    const lines = body.match(/.{1,64}/g)?.join('\n') ?? body;
-    return `${begin}\n${lines}\n${end}\n`;
-  }
-  return key;
+  const body = (
+    key.includes(begin) && key.includes(end)
+      ? key.slice(key.indexOf(begin) + begin.length, key.indexOf(end))
+      : key
+  ).replace(/\s+/g, '');
+  const lines = body.match(/.{1,64}/g)?.join('\n') ?? body;
+  return `${begin}\n${lines}\n${end}\n`;
 }
 
 function initFirebase() {
