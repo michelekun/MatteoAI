@@ -18,10 +18,17 @@ import { extractAndUpdateMemories, generateReply } from './services/gemini.js';
 const TELEGRAM_MAX_LENGTH = 4096;
 const MIN_DELAY_LOCAL_MS = 30_000;
 const MAX_DELAY_LOCAL_MS = 300_000; // 5 minuti in locale / VPS
-const MIN_DELAY_VERCEL_MS = 15_000;
-const MAX_DELAY_VERCEL_MS = 35_000; // 15-35s su Vercel per restare sotto il limite di 60s
+const MIN_DELAY_VERCEL_MS = 10_000;
+const MAX_DELAY_VERCEL_MS = 22_000; // 10-22s su Vercel per lasciare margine a eventuali raffiche di messaggi sotto i 60s
 const CONVERSATION_REPLY_WINDOW_MS = 60_000; // 1 minuto
 const STREAK_EXPIRY_MS = 30 * 60_000; // 30 minuti di inattività azzerano la streak
+
+function getTypingPauseMs(text: string): number {
+  const words = text.trim().split(/\s+/).filter(Boolean).length;
+  const baseMs = 3000 + Math.floor(Math.random() * 1001); // 3-4 secondi
+  const extraMs = Math.min(4000, words * 150); // +0.15s a parola fino a +4s extra
+  return baseMs + extraMs;
+}
 
 function getRomeHour(): number {
   const formatted = new Intl.DateTimeFormat('en-GB', {
@@ -39,7 +46,7 @@ function sleep(ms: number): Promise<void> {
 
 function getRandomDelayMs(inConversationMode = false): number {
   if (config.isVercel && inConversationMode) {
-    return Math.floor(Math.random() * (20_000 - 8_000 + 1)) + 8_000;
+    return Math.floor(Math.random() * (15_000 - 8_000 + 1)) + 8_000;
   }
   const minMs = config.isVercel ? MIN_DELAY_VERCEL_MS : MIN_DELAY_LOCAL_MS;
   const maxMs = config.isVercel ? MAX_DELAY_VERCEL_MS : MAX_DELAY_LOCAL_MS;
@@ -279,7 +286,7 @@ export function createBot(): Bot {
       for (let m = 0; m < decision.replies.length; m++) {
         if (m > 0) {
           await ctx.replyWithChatAction('typing');
-          await sleep(1000);
+          await sleep(getTypingPauseMs(decision.replies[m]));
         }
         const chunks = splitMessage(decision.replies[m]);
         for (let i = 0; i < chunks.length; i++) {
