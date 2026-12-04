@@ -155,11 +155,13 @@ export function createBot(): Bot {
     const senderLabel = ctx.from.first_name || ctx.from.username || userId;
     const storedUserText = isGroup ? `[${senderLabel}]: ${userText}` : userText;
 
-    const [profile, history, rawState] = await Promise.all([
+    const [profile, chatProfile, history, rawState] = await Promise.all([
       getUserProfile(userId),
+      isGroup ? getUserProfile(chatKey) : Promise.resolve(null),
       getRecentMessages(chatKey),
       getConversationState(chatKey),
     ]);
+    const baseMemory = chatProfile ? chatProfile.baseMemory : profile.baseMemory;
 
     // Registra sempre ogni messaggio ricevuto su Firestore
     await Promise.all([
@@ -203,12 +205,21 @@ export function createBot(): Bot {
       activityLevel,
       activeStreakRemaining,
       inConversationMode: effectiveConversationMode,
+      thoughts: profile.thoughts,
+      baseMemory,
     });
 
     if (!decision.shouldReply) {
       console.log(`[Skip reply] chat=${chatKey} user=${userId} reason=${decision.reason}`);
-      const memoryTask = extractAndUpdateMemories(userText, '', profile.memories)
-        .then((updated) => (updated ? updateMemories(userId, updated) : undefined))
+      const memoryTask = extractAndUpdateMemories(
+        userText,
+        '',
+        profile.memories,
+        profile.thoughts
+      )
+        .then((updated) =>
+          updated ? updateMemories(userId, updated.memories, updated.thoughts) : undefined
+        )
         .catch((err) => console.error('[Memory error]', err));
       if (config.isVercel) {
         await memoryTask;
@@ -262,13 +273,14 @@ export function createBot(): Bot {
             inConversationMode: effectiveConversationMode,
           }),
         ]);
-        const updatedMemories = await extractAndUpdateMemories(
+        const updated = await extractAndUpdateMemories(
           userText,
           savedBotText,
-          profile.memories
+          profile.memories,
+          profile.thoughts
         );
-        if (updatedMemories) {
-          await updateMemories(userId, updatedMemories);
+        if (updated) {
+          await updateMemories(userId, updated.memories, updated.thoughts);
         }
       } catch (err) {
         console.error('[Background memory error]', err);

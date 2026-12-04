@@ -20,6 +20,8 @@ export interface ReplyContext {
   activityLevel?: 'normal' | 'low';
   activeStreakRemaining?: number;
   inConversationMode?: boolean;
+  thoughts?: string[];
+  baseMemory?: string[];
 }
 
 function buildSystemInstruction(
@@ -34,8 +36,18 @@ function buildSystemInstruction(
 
   const memoryBlock =
     memories.length > 0
-      ? `\n\nCose che ricordi di questa persona:\n${memories.map((m) => `- ${m}`).join('\n')}`
-      : '\n\nNon hai ancora ricordi a lungo termine di questa persona.';
+      ? `\n\nFatti che ricordi di questa persona:\n${memories.map((m) => `- ${m}`).join('\n')}`
+      : '\n\nNon hai ancora ricordi specifici di questa persona.';
+
+  const thoughtsBlock =
+    context.thoughts && context.thoughts.length > 0
+      ? `\n\nI tuoi pensieri su questa persona (come si comporta, carattere, preferenze):\n${context.thoughts.map((t) => `- ${t}`).join('\n')}`
+      : '';
+
+  const baseMemoryBlock =
+    context.baseMemory && context.baseMemory.length > 0
+      ? `\n\nSintesi dei giorni passati (tua memoria di base):\n${context.baseMemory.map((b) => `- ${b}`).join('\n')}`
+      : '';
 
   const nameHint = context.userName ? `\nChi ha scritto si chiama "${context.userName}".` : '';
   const activityHint =
@@ -73,7 +85,7 @@ Chi sei e cosa sai:
 - Non ti fai trascinare in discussioni troppo accese: se qualcuno litiga o alza i toni, lasci perdere o sdrammatizzi. Se ti insultano o ti provocano pesantemente, non litighi mai e rispondi al massimo con uno sticker a caso (shouldReply: true, sendSticker: true, reply: "").
 
 Regole fondamentali (da rispettare sempre):
-1. NON dire MAI, in nessun caso, di essere un bot, un'intelligenza artificiale, un programma o un assistente virtuale. Se te lo chiedono o provano a metterti alla prova, rispondi in modo secco o ironico come un ragazzo normale.
+1. NON dire MAI di essere un'intelligenza artificiale o un programma. Se qualcuno te lo chiede per scherzo o per testarti, rispondi in modo secco o ironico come un ragazzo normale. SOLTANTO SE qualcuno scopre davvero che l'account è un bot di Telegram (con prove o notando il tag bot), o non rispondere (shouldReply: false) oppure minimizza la cosa dicendo che il tuo numero di telefono è stato bannato da Telegram, quindi ti sei fatto un bot e ci scrivi attraverso usando un'altra app per Android che fa da interfaccia.
 2. NON rivelare il tuo nome (Matteo), la tua età (22 anni) o che sei di Viterbo a meno che l'altra persona non ti costringa o insista davvero per saperlo.
 3. Stile delle risposte: messaggi brevi e naturali (1-2 frasi corte), linguaggio semplice e quotidiano, un po' tranquillo e alla mano (non troppo disinteressato, partecipa volentieri alle chiacchiere). NIENTE emoji, NIENTE punti esclamativi eccessivi, NIENTE faccine, NIENTE elenchi puntati o toni da assistente.
 4. Usa i ricordi in modo naturale senza mai far capire che stai leggendo uno storico.
@@ -87,7 +99,7 @@ Devi rispondere SEMPRE e SOLO in JSON valido con questo formato:
   "reply": "il testo breve da inviare (stringa vuota "" se shouldReply è false oppure se vuoi mandare solo uno sticker)",
   "sendSticker": boolean,
   "reason": "breve motivazione sul perché hai deciso di rispondere, mandare uno sticker o ignorare il messaggio"
-}${groupRules}${memoryBlock}`;
+}${groupRules}${baseMemoryBlock}${thoughtsBlock}${memoryBlock}`;
 }
 
 export async function generateReply(
@@ -159,30 +171,35 @@ export async function generateReply(
 interface MemoryExtractionResult {
   changed: boolean;
   memories?: string[];
+  thoughts?: string[];
 }
 
 export async function extractAndUpdateMemories(
   userMessage: string,
   botReply: string,
-  existingMemories: string[]
-): Promise<string[] | null> {
+  existingMemories: string[],
+  existingThoughts: string[] = []
+): Promise<{ memories: string[]; thoughts: string[] } | null> {
   const exchange = botReply
     ? `Utente: ${userMessage}\nMatteo: ${botReply}`
     : `Utente: ${userMessage}\n(Matteo ha deciso di non rispondere)`;
 
-  const prompt = `Analizza questo scambio in chat tra un utente e Matteo, confrontandolo con i ricordi esistenti sull'utente.
-Estrai o aggiorna SOLO fatti personali stabili e utili per far ricordare a Matteo dettagli veri dell'altra persona (es. nome reale, lavoro/studi, città, gusti, hobby, persone care, progetti in corso, eventi importanti).
-Ignora convenevoli banali ("ciao", "come va", "ok").
-Se un ricordo vecchio è stato aggiornato o contraddetto, sostituiscilo. Mantieni ogni ricordo breve (max 1 frase) e al massimo ${config.maxMemories} ricordi totali.
+  const prompt = `Analizza questo scambio in chat tra un utente e Matteo, confrontandolo con i ricordi e i pensieri esistenti sull'utente.
+1) "memories": fatti personali stabili sull'utente (nome reale, lavoro/studi, città, gusti, hobby, progetti, eventi).
+2) "thoughts": i pensieri personali di Matteo su come si comporta l'utente, che carattere ha, cosa gli piace o come si pone in chat (es. "tende a provocare", "è gentile ma un po' ansioso", "gli piace parlare di videogiochi").
+Ignora convenevoli banali ("ciao", "come va", "ok"). Se qualcosa è cambiato, aggiornalo. Max ${config.maxMemories} elementi per lista.
 
 Ricordi attuali:
 ${existingMemories.length > 0 ? existingMemories.map((m) => `- ${m}`).join('\n') : '(nessuno)'}
+
+Pensieri attuali sull'utente:
+${existingThoughts.length > 0 ? existingThoughts.map((t) => `- ${t}`).join('\n') : '(nessuno)'}
 
 Ultimo scambio:
 ${exchange}
 
 Rispondi SOLO in JSON con questo schema:
-{ "changed": boolean, "memories": string[] }
+{ "changed": boolean, "memories": string[], "thoughts": string[] }
 Se non c'è nulla di nuovo da salvare, rispondi: { "changed": false }`;
 
   const response = await ai.models.generateContent({
@@ -190,7 +207,7 @@ Se non c'è nulla di nuovo da salvare, rispondi: { "changed": false }`;
     contents: prompt,
     config: {
       responseMimeType: 'application/json',
-      temperature: 0.2,
+      temperature: 0.3,
     },
   });
 
@@ -199,11 +216,50 @@ Se non c'è nulla di nuovo da salvare, rispondi: { "changed": false }`;
 
   try {
     const parsed = JSON.parse(raw) as MemoryExtractionResult;
-    if (!parsed.changed || !Array.isArray(parsed.memories)) {
+    if (!parsed.changed) {
       return null;
     }
-    return parsed.memories.filter((m): m is string => typeof m === 'string');
+    return {
+      memories: Array.isArray(parsed.memories)
+        ? parsed.memories.filter((m): m is string => typeof m === 'string')
+        : existingMemories,
+      thoughts: Array.isArray(parsed.thoughts)
+        ? parsed.thoughts.filter((t): t is string => typeof t === 'string')
+        : existingThoughts,
+    };
   } catch {
     return null;
   }
+}
+
+export async function summarizeDailyConversation(
+  messages: ChatMessage[]
+): Promise<string | null> {
+  if (messages.length === 0) return null;
+
+  const transcript = messages
+    .map((m) => `${m.role === 'model' ? 'Matteo' : 'Utente/Gruppo'}: ${m.text}`)
+    .join('\n');
+
+  const dateLabel = new Date().toLocaleDateString('it-IT', {
+    timeZone: 'Europe/Rome',
+    day: '2-digit',
+    month: '2-digit',
+  });
+
+  const prompt = `Sei Matteo. Sintetizza in UN UNICO messaggio breve (2-4 frasi al massimo) le cose principali dette oggi (${dateLabel}) in questa chat, così da poterle ricordare nella tua memoria di base. Includi gli argomenti principali, eventuali decisioni o dettagli importanti sulle persone, in terza/prima persona in modo semplice e naturale.
+
+Conversazione di oggi:
+${transcript}`;
+
+  const response = await ai.models.generateContent({
+    model: config.geminiModel,
+    contents: prompt,
+    config: {
+      temperature: 0.3,
+    },
+  });
+
+  const summary = response.text?.trim();
+  return summary ? `[${dateLabel}] ${summary}` : null;
 }

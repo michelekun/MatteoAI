@@ -13,6 +13,9 @@ export interface UserProfile {
   firstName?: string;
   username?: string;
   memories: string[];
+  thoughts: string[];
+  baseMemory: string[];
+  lastSummaryAtMs?: number;
 }
 
 export interface ConversationState {
@@ -114,7 +117,7 @@ export async function getRandomSavedSticker(): Promise<string | null> {
 export async function getUserProfile(userId: string): Promise<UserProfile> {
   const doc = await usersCollection.doc(userId).get();
   if (!doc.exists) {
-    return { memories: [] };
+    return { memories: [], thoughts: [], baseMemory: [] };
   }
   const data = doc.data() ?? {};
   return {
@@ -123,6 +126,14 @@ export async function getUserProfile(userId: string): Promise<UserProfile> {
     memories: Array.isArray(data.memories)
       ? data.memories.filter((m: unknown): m is string => typeof m === 'string')
       : [],
+    thoughts: Array.isArray(data.thoughts)
+      ? data.thoughts.filter((t: unknown): t is string => typeof t === 'string')
+      : [],
+    baseMemory: Array.isArray(data.baseMemory)
+      ? data.baseMemory.filter((b: unknown): b is string => typeof b === 'string')
+      : [],
+    lastSummaryAtMs:
+      typeof data.lastSummaryAtMs === 'number' ? data.lastSummaryAtMs : undefined,
   };
 }
 
@@ -223,16 +234,68 @@ export async function saveMessagePair(
 
 export async function updateMemories(
   userId: string,
-  memories: string[]
+  memories: string[],
+  thoughts?: string[]
 ): Promise<void> {
-  const trimmed = memories
+  const trimmedMemories = memories
     .map((m) => m.trim())
     .filter(Boolean)
     .slice(0, config.maxMemories);
 
-  await usersCollection.doc(userId).set(
+  const payload: Record<string, unknown> = {
+    memories: trimmedMemories,
+    updatedAt: FieldValue.serverTimestamp(),
+  };
+
+  if (thoughts) {
+    payload.thoughts = thoughts
+      .map((t) => t.trim())
+      .filter(Boolean)
+      .slice(0, config.maxMemories);
+  }
+
+  await usersCollection.doc(userId).set(payload, { merge: true });
+}
+
+export async function listAllChatKeys(): Promise<string[]> {
+  const snapshot = await usersCollection.get();
+  return snapshot.docs.map((doc: QueryDocumentSnapshot) => doc.id);
+}
+
+export async function getMessagesSince(
+  chatKey: string,
+  sinceMs: number
+): Promise<ChatMessage[]> {
+  const snapshot = await usersCollection
+    .doc(chatKey)
+    .collection('messages')
+    .where('timestamp', '>', Timestamp.fromMillis(sinceMs))
+    .orderBy('timestamp', 'asc')
+    .limit(200)
+    .get();
+
+  return snapshot.docs.map((doc: QueryDocumentSnapshot) => {
+    const data = doc.data();
+    const ts = data.timestamp instanceof Timestamp ? data.timestamp.toDate() : new Date();
+    return {
+      role: data.role === 'model' ? 'model' : 'user',
+      text: typeof data.text === 'string' ? data.text : '',
+      timestamp: ts,
+    };
+  });
+}
+
+export async function appendDailySummaryToBaseMemory(
+  chatKey: string,
+  summary: string,
+  summaryTimestampMs: number
+): Promise<void> {
+  const profile = await getUserProfile(chatKey);
+  const updated = [...profile.baseMemory, summary.trim()].filter(Boolean).slice(-14);
+  await usersCollection.doc(chatKey).set(
     {
-      memories: trimmed,
+      baseMemory: updated,
+      lastSummaryAtMs: summaryTimestampMs,
       updatedAt: FieldValue.serverTimestamp(),
     },
     { merge: true }

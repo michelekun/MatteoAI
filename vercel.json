@@ -2,6 +2,15 @@
   "functions": {
     "api/webhook.ts": {
       "maxDuration": 60
+    },
+    "api/daily-summary.ts": {
+      "maxDuration": 60
     }
-  }
+  },
+  "crons": [
+    {
+      "path": "/api/daily-summary",
+      "schedule": "0 4 * * *"
+    }
+  ]
 }
