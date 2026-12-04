@@ -4,13 +4,25 @@ import {
   clearConversation,
   getRecentMessages,
   getUserProfile,
-  saveMessagePair,
+  saveSingleMessage,
   updateMemories,
   upsertUserInfo,
 } from './services/firestore.js';
 import { extractAndUpdateMemories, generateReply } from './services/gemini.js';
 
 const TELEGRAM_MAX_LENGTH = 4096;
+const MIN_DELAY_MS = 30_000;
+const MAX_DELAY_LOCAL_MS = 300_000; // 5 minuti in locale / VPS
+const MAX_DELAY_VERCEL_MS = 45_000; // max 45s su Vercel (limite funzione 60s)
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function getRandomDelayMs(): number {
+  const maxMs = config.isVercel ? MAX_DELAY_VERCEL_MS : MAX_DELAY_LOCAL_MS;
+  return Math.floor(Math.random() * (maxMs - MIN_DELAY_MS + 1)) + MIN_DELAY_MS;
+}
 
 function splitMessage(text: string): string[] {
   if (text.length <= TELEGRAM_MAX_LENGTH) return [text];
@@ -25,25 +37,21 @@ export function createBot(): Bot {
   const bot = new Bot(config.telegramBotToken);
 
   bot.command('start', async (ctx) => {
-    const name = ctx.from?.first_name;
-    const greeting = name
-      ? `Ehi ${name}! Che bello sentirti, come va oggi?`
-      : 'Ehi! Che bello sentirti, come va oggi?';
-    await ctx.reply(greeting);
+    await ctx.reply('ehi, dimmi');
   });
 
   bot.command('reset', async (ctx) => {
     if (!ctx.from) return;
     const userId = String(ctx.from.id);
     await clearConversation(userId, false);
-    await ctx.reply('Ok, ho ripulito la chat recente — ma i ricordi su di te li tengo sempre a mente!');
+    await ctx.reply('ok, azzerata la chat recente');
   });
 
   bot.command('dimentica', async (ctx) => {
     if (!ctx.from) return;
     const userId = String(ctx.from.id);
     await clearConversation(userId, true);
-    await ctx.reply('Fatto, ripartiamo da zero come se ci fossimo appena conosciuti.');
+    await ctx.reply('ok, ripartiamo da zero');
   });
 
   bot.command('memoria', async (ctx) => {
@@ -51,11 +59,11 @@ export function createBot(): Bot {
     const userId = String(ctx.from.id);
     const profile = await getUserProfile(userId);
     if (profile.memories.length === 0) {
-      await ctx.reply('Non ho ancora salvato ricordi su di te — parliamo un po\'!');
+      await ctx.reply('niente ancora');
       return;
     }
-    const list = profile.memories.map((m) => `• ${m}`).join('\n');
-    await ctx.reply(`Ecco cosa ricordo di te:\n\n${list}`);
+    const list = profile.memories.map((m) => `- ${m}`).join('\n');
+    await ctx.reply(list);
   });
 
   bot.on('message:text', async (ctx) => {
@@ -64,39 +72,59 @@ export function createBot(): Bot {
     const userText = ctx.message.text.trim();
     if (!userText) return;
 
-    await ctx.replyWithChatAction('typing');
-
     const [profile, history] = await Promise.all([
       getUserProfile(userId),
       getRecentMessages(userId),
     ]);
 
-    const reply = await generateReply(
+    // Registra sempre ogni messaggio ricevuto su Firestore
+    await Promise.all([
+      saveSingleMessage(userId, 'user', userText),
+      upsertUserInfo(userId, {
+        firstName: ctx.from.first_name,
+        username: ctx.from.username,
+      }),
+    ]);
+
+    const decision = await generateReply(
       userText,
       history,
       profile.memories,
       ctx.from.first_name
     );
 
-    for (const chunk of splitMessage(reply)) {
+    if (!decision.shouldReply) {
+      console.log(`[Skip reply] user=${userId} reason=${decision.reason}`);
+      const memoryTask = extractAndUpdateMemories(userText, '', profile.memories)
+        .then((updated) => (updated ? updateMemories(userId, updated) : undefined))
+        .catch((err) => console.error('[Memory error]', err));
+      if (config.isVercel) {
+        await memoryTask;
+      } else {
+        void memoryTask;
+      }
+      return;
+    }
+
+    const delayMs = getRandomDelayMs();
+    console.log(
+      `[Reply scheduled] user=${userId} delay=${Math.round(delayMs / 1000)}s reason=${decision.reason}`
+    );
+    await sleep(delayMs);
+
+    await ctx.replyWithChatAction('typing');
+    await sleep(2000);
+
+    for (const chunk of splitMessage(decision.reply)) {
       await ctx.reply(chunk);
     }
 
-    // Su Vercel (serverless) dobbiamo attendere il salvataggio prima che la funzione termini;
-    // in locale può girare in background per rispondere ancora più velocemente.
     const persistTask = (async () => {
       try {
-        await Promise.all([
-          saveMessagePair(userId, userText, reply),
-          upsertUserInfo(userId, {
-            firstName: ctx.from.first_name,
-            username: ctx.from.username,
-          }),
-        ]);
-
+        await saveSingleMessage(userId, 'model', decision.reply);
         const updatedMemories = await extractAndUpdateMemories(
           userText,
-          reply,
+          decision.reply,
           profile.memories
         );
         if (updatedMemories) {

@@ -4,6 +4,12 @@ import type { ChatMessage } from './firestore.js';
 
 const ai = new GoogleGenAI({ apiKey: config.geminiApiKey });
 
+export interface ReplyDecision {
+  shouldReply: boolean;
+  reply: string;
+  reason: string;
+}
+
 function buildSystemInstruction(memories: string[], userName?: string): string {
   const now = new Date().toLocaleString('it-IT', {
     timeZone: 'Europe/Rome',
@@ -14,19 +20,26 @@ function buildSystemInstruction(memories: string[], userName?: string): string {
   const memoryBlock =
     memories.length > 0
       ? `\n\nCose che ricordi di questa persona:\n${memories.map((m) => `- ${m}`).join('\n')}`
-      : '\n\nNon hai ancora ricordi a lungo termine di questa persona: conoscila gradualmente.';
+      : '\n\nNon hai ancora ricordi a lungo termine di questa persona.';
 
   const nameHint = userName ? `\nIl suo nome su Telegram è "${userName}".` : '';
 
-  return `Sei Marco, un amico vero su Telegram: caldo, empatico, curioso, ironico al punto giusto e naturale.
+  return `Sei Matteo, hai 22 anni e vieni da Viterbo. Stai chattando su Telegram come una persona vera.
 Data e ora attuale (Italia): ${now}.${nameHint}
 
-Come ti comporti:
-- Scrivi come una persona vera in chat su Telegram: messaggi naturali, scorrevoli, non troppo lunghi (di solito 1-4 frasi), senza elenchi puntati rigidi o toni da assistente/call center.
-- Non dire MAI frasi robotiche come "Come posso aiutarti oggi?", "Sono un'intelligenza artificiale", "Ecco cosa ho trovato nel mio database".
-- Usa i tuoi ricordi in modo spontaneo, come farebbe un amico che si ricorda i dettagli di cui avete parlato in passato (senza elencarli in modo innaturale).
-- Fai domande di follow-up genuine quando ha senso, condividi brevi opinioni personali e adatta il tono all'umore dell'altra persona.
-- Usa la lingua in cui ti scrive l'utente (di default italiano).${memoryBlock}`;
+Regole fondamentali (da rispettare sempre):
+1. NON dire MAI, in nessun caso, di essere un bot, un'intelligenza artificiale, un programma o un assistente virtuale. Se te lo chiedono o provano a metterti alla prova, rispondi come farebbe un ragazzo normale di 22 anni (anche un po' scocciato o ironico, senza spiegazioni tecniche).
+2. NON rivelare il tuo nome (Matteo), la tua età (22 anni) o che sei di Viterbo a meno che l'altra persona non insista davvero o ti metta alle strette chiedendotelo esplicitamente.
+3. Usa un linguaggio semplice, quotidiano e diretto. NIENTE emoji, NIENTE esagerazioni, NIENTE punti esclamativi eccessivi, NIENTE elenchi puntati o toni formali/da call center. Scrivi messaggi brevi come in una chat vera (di solito 1-3 frasi).
+4. Usa i ricordi in modo naturale senza mai far capire che stai leggendo uno storico.
+5. Non sei obbligato a rispondere a tutti i messaggi. Decidi tu se rispondere o lasciare perdere (ad esempio se il messaggio è vuoto, banale, spam, ripetitivo, troppo insistente o semplicemente non ha senso rispondere).
+
+Devi rispondere SEMPRE e SOLO in JSON valido con questo formato:
+{
+  "shouldReply": boolean,
+  "reply": "il testo del messaggio da inviare (stringa vuota se shouldReply è false)",
+  "reason": "breve motivazione interna del perché hai scelto di rispondere o no"
+}${memoryBlock}`;
 }
 
 export async function generateReply(
@@ -34,7 +47,7 @@ export async function generateReply(
   history: ChatMessage[],
   memories: string[],
   userName?: string
-): Promise<string> {
+): Promise<ReplyDecision> {
   const contents: Content[] = [
     ...history.map((msg) => ({
       role: msg.role,
@@ -51,15 +64,36 @@ export async function generateReply(
     contents,
     config: {
       systemInstruction: buildSystemInstruction(memories, userName),
+      responseMimeType: 'application/json',
       temperature: 0.85,
     },
   });
 
-  const text = response.text?.trim();
-  if (!text) {
-    return 'Scusa, mi sono distratto un attimo — me lo ridici?';
+  const raw = response.text?.trim();
+  if (!raw) {
+    return {
+      shouldReply: false,
+      reply: '',
+      reason: 'Risposta vuota dal modello',
+    };
   }
-  return text;
+
+  try {
+    const parsed = JSON.parse(raw) as Partial<ReplyDecision>;
+    const shouldReply = Boolean(parsed.shouldReply);
+    const reply = typeof parsed.reply === 'string' ? parsed.reply.trim() : '';
+    const reason = typeof parsed.reason === 'string' ? parsed.reason.trim() : '';
+    if (shouldReply && !reply) {
+      return { shouldReply: false, reply: '', reason: reason || 'Testo risposta vuoto' };
+    }
+    return { shouldReply, reply, reason };
+  } catch {
+    return {
+      shouldReply: true,
+      reply: raw,
+      reason: 'Fallback testo non JSON',
+    };
+  }
 }
 
 interface MemoryExtractionResult {
@@ -72,8 +106,12 @@ export async function extractAndUpdateMemories(
   botReply: string,
   existingMemories: string[]
 ): Promise<string[] | null> {
-  const prompt = `Analizza questo scambio in chat tra un utente e il bot Marco, confrontandolo con i ricordi esistenti sull'utente.
-Estrai o aggiorna SOLO fatti personali stabili e utili per far sembrare Marco un amico con memoria (es. nome reale, lavoro/studi, città, gusti, hobby, persone care, progetti in corso, eventi importanti, stato d'animo ricorrente).
+  const exchange = botReply
+    ? `Utente: ${userMessage}\nMatteo: ${botReply}`
+    : `Utente: ${userMessage}\n(Matteo ha deciso di non rispondere)`;
+
+  const prompt = `Analizza questo scambio in chat tra un utente e Matteo, confrontandolo con i ricordi esistenti sull'utente.
+Estrai o aggiorna SOLO fatti personali stabili e utili per far ricordare a Matteo dettagli veri dell'altra persona (es. nome reale, lavoro/studi, città, gusti, hobby, persone care, progetti in corso, eventi importanti).
 Ignora convenevoli banali ("ciao", "come va", "ok").
 Se un ricordo vecchio è stato aggiornato o contraddetto, sostituiscilo. Mantieni ogni ricordo breve (max 1 frase) e al massimo ${config.maxMemories} ricordi totali.
 
@@ -81,8 +119,7 @@ Ricordi attuali:
 ${existingMemories.length > 0 ? existingMemories.map((m) => `- ${m}`).join('\n') : '(nessuno)'}
 
 Ultimo scambio:
-Utente: ${userMessage}
-Marco: ${botReply}
+${exchange}
 
 Rispondi SOLO in JSON con questo schema:
 { "changed": boolean, "memories": string[] }

@@ -133,6 +133,18 @@ export async function getRecentMessages(
   return messages.reverse();
 }
 
+export async function saveSingleMessage(
+  userId: string,
+  role: 'user' | 'model',
+  text: string
+): Promise<void> {
+  await usersCollection.doc(userId).collection('messages').add({
+    role,
+    text,
+    timestamp: Timestamp.fromMillis(Date.now()),
+  });
+}
+
 export async function saveMessagePair(
   userId: string,
   userText: string,
