@@ -1,6 +1,7 @@
 import { Bot } from 'grammy';
 import { config } from './config.js';
 import {
+  claimMessageProcessing,
   clearConversation,
   getRecentMessages,
   getUserProfile,
@@ -72,6 +73,13 @@ export function createBot(): Bot {
     const userText = ctx.message.text.trim();
     if (!userText) return;
 
+    // Evita risposte duplicate se Telegram ritenta il webhook durante il ritardo
+    const claimed = await claimMessageProcessing(userId, ctx.message.message_id);
+    if (!claimed) {
+      console.log(`[Duplicate skipped] user=${userId} msg=${ctx.message.message_id}`);
+      return;
+    }
+
     const [profile, history] = await Promise.all([
       getUserProfile(userId),
       getRecentMessages(userId),
@@ -115,8 +123,11 @@ export function createBot(): Bot {
     await ctx.replyWithChatAction('typing');
     await sleep(2000);
 
-    for (const chunk of splitMessage(decision.reply)) {
-      await ctx.reply(chunk);
+    const chunks = splitMessage(decision.reply);
+    for (let i = 0; i < chunks.length; i++) {
+      await ctx.reply(chunks[i], {
+        ...(i === 0 ? { reply_parameters: { message_id: ctx.message.message_id } } : {}),
+      });
     }
 
     const persistTask = (async () => {

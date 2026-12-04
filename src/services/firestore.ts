@@ -133,6 +133,28 @@ export async function getRecentMessages(
   return messages.reverse();
 }
 
+export async function claimMessageProcessing(
+  userId: string,
+  messageId: number
+): Promise<boolean> {
+  const docRef = usersCollection
+    .doc(userId)
+    .collection('processedMessages')
+    .doc(String(messageId));
+  try {
+    await docRef.create({
+      createdAt: FieldValue.serverTimestamp(),
+    });
+    return true;
+  } catch (err: unknown) {
+    const code = (err as { code?: number | string })?.code;
+    if (code === 6 || code === 'already-exists') {
+      return false;
+    }
+    throw err;
+  }
+}
+
 export async function saveSingleMessage(
   userId: string,
   role: 'user' | 'model',
