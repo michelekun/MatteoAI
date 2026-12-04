@@ -15,6 +15,12 @@ export interface UserProfile {
   memories: string[];
 }
 
+export interface ConversationState {
+  activeStreakRemaining: number;
+  lastBotReplyAtMs: number;
+  inConversationMode: boolean;
+}
+
 function parseServiceAccount(raw: string): Record<string, string> {
   const trimmed = raw.trim();
   if (trimmed.startsWith('{')) {
@@ -203,6 +209,39 @@ export async function updateMemories(
   await usersCollection.doc(userId).set(
     {
       memories: trimmed,
+      updatedAt: FieldValue.serverTimestamp(),
+    },
+    { merge: true }
+  );
+}
+
+export async function getConversationState(
+  chatKey: string
+): Promise<ConversationState> {
+  const doc = await usersCollection.doc(chatKey).get();
+  if (!doc.exists) {
+    return { activeStreakRemaining: 0, lastBotReplyAtMs: 0, inConversationMode: false };
+  }
+  const state = doc.data()?.conversationState;
+  if (!state || typeof state !== 'object') {
+    return { activeStreakRemaining: 0, lastBotReplyAtMs: 0, inConversationMode: false };
+  }
+  return {
+    activeStreakRemaining:
+      typeof state.activeStreakRemaining === 'number' ? state.activeStreakRemaining : 0,
+    lastBotReplyAtMs:
+      typeof state.lastBotReplyAtMs === 'number' ? state.lastBotReplyAtMs : 0,
+    inConversationMode: Boolean(state.inConversationMode),
+  };
+}
+
+export async function updateConversationState(
+  chatKey: string,
+  state: ConversationState
+): Promise<void> {
+  await usersCollection.doc(chatKey).set(
+    {
+      conversationState: state,
       updatedAt: FieldValue.serverTimestamp(),
     },
     { merge: true }

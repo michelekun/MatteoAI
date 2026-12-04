@@ -3,9 +3,11 @@ import { config } from './config.js';
 import {
   claimMessageProcessing,
   clearConversation,
+  getConversationState,
   getRecentMessages,
   getUserProfile,
   saveSingleMessage,
+  updateConversationState,
   updateMemories,
   upsertUserInfo,
 } from './services/firestore.js';
@@ -16,12 +18,27 @@ const MIN_DELAY_LOCAL_MS = 30_000;
 const MAX_DELAY_LOCAL_MS = 300_000; // 5 minuti in locale / VPS
 const MIN_DELAY_VERCEL_MS = 15_000;
 const MAX_DELAY_VERCEL_MS = 35_000; // 15-35s su Vercel per restare sotto il limite di 60s
+const CONVERSATION_REPLY_WINDOW_MS = 60_000; // 1 minuto
+const STREAK_EXPIRY_MS = 30 * 60_000; // 30 minuti di inattività azzerano la streak
+
+function getRomeHour(): number {
+  const formatted = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Europe/Rome',
+    hour: 'numeric',
+    hour12: false,
+  }).format(new Date());
+  const hour = Number.parseInt(formatted, 10);
+  return Number.isNaN(hour) ? 12 : hour % 24;
+}
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function getRandomDelayMs(): number {
+function getRandomDelayMs(inConversationMode = false): number {
+  if (config.isVercel && inConversationMode) {
+    return Math.floor(Math.random() * (20_000 - 8_000 + 1)) + 8_000;
+  }
   const minMs = config.isVercel ? MIN_DELAY_VERCEL_MS : MIN_DELAY_LOCAL_MS;
   const maxMs = config.isVercel ? MAX_DELAY_VERCEL_MS : MAX_DELAY_LOCAL_MS;
   return Math.floor(Math.random() * (maxMs - minMs + 1)) + minMs;
@@ -88,15 +105,27 @@ export function createBot(): Bot {
     const isMentioned = botUsername
       ? userText.toLowerCase().includes(`@${botUsername}`)
       : false;
-    const isReplyToBot = ctx.message.reply_to_message?.from?.id === ctx.me?.id;
+    const replyMsg = ctx.message.reply_to_message;
+    const isReplyToBot = replyMsg?.from?.id === ctx.me?.id;
+    const isTaggedOnQuotedMessage = Boolean(isMentioned && replyMsg && !isReplyToBot);
     const isAddressedToBot = !isGroup || isMentioned || isReplyToBot;
+
+    const quotedText = replyMsg?.text?.trim() || replyMsg?.caption?.trim();
+    const quotedMessage =
+      isTaggedOnQuotedMessage && quotedText
+        ? {
+            author: replyMsg?.from?.first_name || replyMsg?.from?.username || 'utente',
+            text: quotedText,
+          }
+        : undefined;
 
     const senderLabel = ctx.from.first_name || ctx.from.username || userId;
     const storedUserText = isGroup ? `[${senderLabel}]: ${userText}` : userText;
 
-    const [profile, history] = await Promise.all([
+    const [profile, history, rawState] = await Promise.all([
       getUserProfile(userId),
       getRecentMessages(chatKey),
+      getConversationState(chatKey),
     ]);
 
     // Registra sempre ogni messaggio ricevuto su Firestore
@@ -108,10 +137,39 @@ export function createBot(): Bot {
       }),
     ]);
 
+    // Tra le 02:00 e le 08:00 (ora italiana) non risponde mai
+    const romeHour = getRomeHour();
+    if (romeHour >= 2 && romeHour < 8) {
+      console.log(`[Quiet hours 02-08] chat=${chatKey} hour=${romeHour}`);
+      return;
+    }
+
+    const nowMs = Date.now();
+    const stateExpired =
+      rawState.lastBotReplyAtMs > 0 && nowMs - rawState.lastBotReplyAtMs > STREAK_EXPIRY_MS;
+    const activeStreakRemaining = stateExpired ? 0 : rawState.activeStreakRemaining;
+    const repliedWithinOneMinute =
+      isReplyToBot &&
+      rawState.lastBotReplyAtMs > 0 &&
+      nowMs - rawState.lastBotReplyAtMs <= CONVERSATION_REPLY_WINDOW_MS;
+    const inConversationMode =
+      !stateExpired &&
+      (rawState.inConversationMode ||
+        (activeStreakRemaining > 0 && repliedWithinOneMinute));
+
+    // Se qualcuno è in modalità conversazione ma scrive rivolto ad altri nel gruppo, non entra
+    const effectiveConversationMode = inConversationMode && isAddressedToBot;
+    const activityLevel = romeHour >= 23 || romeHour < 2 ? 'low' : 'normal';
+
     const decision = await generateReply(storedUserText, history, profile.memories, {
       userName: ctx.from.first_name,
       isGroup,
       isAddressedToBot,
+      isTaggedOnQuotedMessage,
+      quotedMessage,
+      activityLevel,
+      activeStreakRemaining,
+      inConversationMode: effectiveConversationMode,
     });
 
     if (!decision.shouldReply) {
@@ -127,9 +185,9 @@ export function createBot(): Bot {
       return;
     }
 
-    const delayMs = getRandomDelayMs();
+    const delayMs = getRandomDelayMs(effectiveConversationMode);
     console.log(
-      `[Reply scheduled] chat=${chatKey} user=${userId} delay=${Math.round(delayMs / 1000)}s reason=${decision.reason}`
+      `[Reply scheduled] chat=${chatKey} user=${userId} delay=${Math.round(delayMs / 1000)}s streak=${activeStreakRemaining} conv=${effectiveConversationMode} reason=${decision.reason}`
     );
     await sleep(delayMs);
 
@@ -143,9 +201,22 @@ export function createBot(): Bot {
       });
     }
 
+    // Calcola nuovo stato della streak / modalità conversazione
+    const nextStreak =
+      activeStreakRemaining > 0
+        ? Math.max(effectiveConversationMode ? 1 : 0, activeStreakRemaining - 1)
+        : 3 + Math.floor(Math.random() * 2); // nuova streak di 3 o 4 messaggi
+
     const persistTask = (async () => {
       try {
-        await saveSingleMessage(chatKey, 'model', decision.reply);
+        await Promise.all([
+          saveSingleMessage(chatKey, 'model', decision.reply),
+          updateConversationState(chatKey, {
+            activeStreakRemaining: nextStreak,
+            lastBotReplyAtMs: Date.now(),
+            inConversationMode: effectiveConversationMode,
+          }),
+        ]);
         const updatedMemories = await extractAndUpdateMemories(
           userText,
           decision.reply,

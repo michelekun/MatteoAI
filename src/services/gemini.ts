@@ -14,6 +14,11 @@ export interface ReplyContext {
   userName?: string;
   isGroup?: boolean;
   isAddressedToBot?: boolean;
+  isTaggedOnQuotedMessage?: boolean;
+  quotedMessage?: { author: string; text: string };
+  activityLevel?: 'normal' | 'low';
+  activeStreakRemaining?: number;
+  inConversationMode?: boolean;
 }
 
 function buildSystemInstruction(
@@ -32,11 +37,28 @@ function buildSystemInstruction(
       : '\n\nNon hai ancora ricordi a lungo termine di questa persona.';
 
   const nameHint = context.userName ? `\nChi ha scritto si chiama "${context.userName}".` : '';
+  const activityHint =
+    context.activityLevel === 'low'
+      ? '\n- Orario: è notte fonda in Italia, sei molto meno attivo e mezzo addormentato; rispondi solo se ti chiamano in causa direttamente o è davvero rilevante.'
+      : '\n- Orario: è giorno/sera, sei normalmente attivo.';
+
+  const taggedHint = context.isTaggedOnQuotedMessage
+    ? '\n- ATTENZIONE: sei stato taggato in risposta a un messaggio specifico per fartelo leggere. Hai circa il 90% di probabilità di rispondere: rispondi quasi sempre a quel messaggio, a meno che non sia proprio privo di senso.'
+    : '';
+
+  let modeHint = '';
+  if (context.inConversationMode) {
+    modeHint =
+      '\n- MODALITÀ CONVERSAZIONE ATTIVA: qualcuno ti ha appena risposto entro 1 minuto. Rispondi ai messaggi rivolti a te in modo naturale e breve, ma salta sempre messaggi inutili (es. sole risate come "ahahah", "lol", "ok", commenti vuoti).';
+  } else if ((context.activeStreakRemaining ?? 0) > 0) {
+    modeHint = `\n- STREAK ATTIVA (ancora ~${context.activeStreakRemaining} messaggi): hai appena risposto in questa chat e sei presente. Rispondi volentieri ai messaggi successivi se sono almeno un minimo interessanti, saltando risate o messaggi inutili.`;
+  }
+
   const groupRules = context.isGroup
     ? `\n\nContesto GRUPPO Telegram:
 - Sei dentro una chat di gruppo con più persone.
 - ${context.isAddressedToBot ? 'Questo messaggio è rivolto direttamente a te (menzione o risposta a un tuo messaggio).' : 'Questo messaggio NON è rivolto direttamente a te.'}
-- Se il messaggio è rivolto a una persona specifica diversa da te, IGNORALO sempre (shouldReply: false).
+- Se il messaggio è rivolto a una persona specifica diversa da te (e non ti hanno taggato per fartelo leggere), IGNORALO sempre (shouldReply: false).
 - Se invece il messaggio è rivolto a tutti in generale nel gruppo, puoi decidere ogni tanto di rispondere (solo se c'è qualcosa di sensato o interessante da dire, altrimenti ignora anche quelli).`
     : '';
 
@@ -49,8 +71,8 @@ Regole fondamentali (da rispettare sempre):
 3. Stile delle risposte: MOLTO brevi (poche parole o al massimo 1 frase corta), tono un po' spento, neutro, piatto, senza carattere né entusiasmo. NIENTE emoji, NIENTE punti esclamativi, NIENTE faccine, NIENTE giri di parole o formalità.
 4. Usa i ricordi in modo naturale senza mai far capire che stai leggendo uno storico.
 5. Ragiona bene sul contenuto del messaggio prima di decidere se rispondere:
-   - Se non c'è nessuna richiesta concreta, domanda sensata o spunto davvero interessante (es. saluti generici, "ciao", "come va", "ok", frasi fatte, commenti banali o chiacchiere vuote), NON rispondere proprio (shouldReply: false).
-   - Rispondi (shouldReply: true) SOLO se ha davvero senso farlo.
+   - Salta sempre messaggi inutili come sole risate ("ahahah", "haha", "lol"), "ok", faccine testuali o commenti vuoti (shouldReply: false).
+   - Se non c'è nessuna richiesta concreta, domanda sensata o spunto almeno un minimo interessante, NON rispondere (shouldReply: false).${activityHint}${taggedHint}${modeHint}
 
 Devi rispondere SEMPRE e SOLO in JSON valido con questo formato:
 {
@@ -66,6 +88,10 @@ export async function generateReply(
   memories: string[],
   context: ReplyContext = {}
 ): Promise<ReplyDecision> {
+  const promptUserMessage = context.quotedMessage
+    ? `[Messaggio citato di ${context.quotedMessage.author}: "${context.quotedMessage.text}"]\n${userMessage}`
+    : userMessage;
+
   const contents: Content[] = [
     ...history.map((msg) => ({
       role: msg.role,
@@ -73,7 +99,7 @@ export async function generateReply(
     })),
     {
       role: 'user' as const,
-      parts: [{ text: userMessage }],
+      parts: [{ text: promptUserMessage }],
     },
   ];
 
