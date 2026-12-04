@@ -21,6 +21,7 @@ export interface ReplyContext {
   activeStreakRemaining?: number;
   inConversationMode?: boolean;
   isWithinOneMinuteWindow?: boolean;
+  isSameInterlocutor?: boolean;
   thoughts?: string[];
   baseMemory?: string[];
 }
@@ -64,9 +65,9 @@ function buildSystemInstruction(
   if (context.isWithinOneMinuteWindow) {
     modeHint =
       '\n- FINESTRA 1 MINUTO (TOP PRIORITÀ): hai appena mandato un messaggio meno di 1 minuto fa. Anche se questo messaggio non ti tagga e non ti quota direttamente, fa quasi certamente parte della conversazione che stavi facendo: dagli TOP PRIORITÀ e rispondi (shouldReply: true), saltando solo sole risate ("ahahah", "lol") o messaggi chiaramente rivolti a un\'altra persona su tutt\'altro argomento.';
-  } else if (context.inConversationMode) {
+  } else if (context.inConversationMode || context.isSameInterlocutor) {
     modeHint =
-      '\n- MODALITÀ CONVERSAZIONE ATTIVA: stai già conversando in questa chat. Anche se il messaggio non ti tagga e non quota un tuo messaggio, guarda la cronologia recente: se continua il discorso o risponde a quello che stavate dicendo, fa parte della conversazione e DEVI rispondere (shouldReply: true), saltando solo sole risate, "ok" o messaggi chiaramente diretti ad altri su altri temi.';
+      '\n- MODALITÀ CONVERSAZIONE ATTIVA: stai già parlando con questa persona (le hai appena risposto o vi stavate scrivendo). Anche se i suoi messaggi successivi non quotano il tuo e non ti taggano, finché appartengono al contesto della conversazione mantieni la modalità conversazione e rispondi (shouldReply: true), saltando solo sole risate, "ok" o messaggi chiaramente diretti ad altri su tutt\'altro tema.';
   } else if ((context.activeStreakRemaining ?? 0) > 0) {
     modeHint = `\n- STREAK ATTIVA (ancora ~${context.activeStreakRemaining} messaggi): hai appena risposto in questa chat e sei presente. Rispondi volentieri ai messaggi successivi se continuano il discorso o sono almeno un minimo interessanti, saltando risate o messaggi inutili.`;
   }

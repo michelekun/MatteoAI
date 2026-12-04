@@ -22,6 +22,7 @@ export interface ConversationState {
   activeStreakRemaining: number;
   lastBotReplyAtMs: number;
   inConversationMode: boolean;
+  lastInterlocutorId?: string;
 }
 
 function parseServiceAccount(raw: string): Record<string, string> {
@@ -319,6 +320,8 @@ export async function getConversationState(
     lastBotReplyAtMs:
       typeof state.lastBotReplyAtMs === 'number' ? state.lastBotReplyAtMs : 0,
     inConversationMode: Boolean(state.inConversationMode),
+    lastInterlocutorId:
+      typeof state.lastInterlocutorId === 'string' ? state.lastInterlocutorId : undefined,
   };
 }
 

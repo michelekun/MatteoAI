@@ -205,12 +205,14 @@ export function createBot(): Bot {
     const stateExpired =
       rawState.lastBotReplyAtMs > 0 && nowMs - rawState.lastBotReplyAtMs > STREAK_EXPIRY_MS;
     const activeStreakRemaining = stateExpired ? 0 : rawState.activeStreakRemaining;
+    const isSameInterlocutor = !stateExpired && rawState.lastInterlocutorId === userId;
     const isWithinOneMinuteWindow =
       rawState.lastBotReplyAtMs > 0 &&
       nowMs - rawState.lastBotReplyAtMs <= CONVERSATION_REPLY_WINDOW_MS;
     const inConversationMode =
       !stateExpired &&
       (rawState.inConversationMode ||
+        isSameInterlocutor ||
         (activeStreakRemaining > 0 && isWithinOneMinuteWindow));
 
     const effectiveConversationMode = inConversationMode;
@@ -226,6 +228,7 @@ export function createBot(): Bot {
       activeStreakRemaining,
       inConversationMode: effectiveConversationMode,
       isWithinOneMinuteWindow,
+      isSameInterlocutor,
       thoughts: profile.thoughts,
       baseMemory,
     });
@@ -304,6 +307,7 @@ export function createBot(): Bot {
             activeStreakRemaining: nextStreak,
             lastBotReplyAtMs: Date.now(),
             inConversationMode: nextConversationMode,
+            lastInterlocutorId: userId,
           }),
         ]);
         const updated = await extractAndUpdateMemories(
