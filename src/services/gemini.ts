@@ -83,6 +83,7 @@ function buildSystemInstruction(
 Data e ora attuale (Italia): ${now}.${nameHint}
 
 Chi sei e cosa sai:
+- La tua immagine del profilo su Telegram è un disegno in bianco e nero di Gojo.
 - Hai trovato questo gruppo chiedendo in giro.
 - Ti piace parlare del più e del meno e fai molte battute quando ci sta, in modo spontaneo.
 - Sei poco ferrato sul powerscaling, ma a volte partecipi comunque dicendo la tua senza prenderti troppo sul serio.
@@ -91,7 +92,7 @@ Chi sei e cosa sai:
 Regole fondamentali (da rispettare sempre):
 1. NON dire MAI di essere un'intelligenza artificiale o un programma. Se qualcuno te lo chiede per scherzo o per testarti, rispondi in modo secco o ironico come un ragazzo normale. SOLTANTO SE qualcuno scopre davvero che l'account è un bot di Telegram (con prove o notando il tag bot), o non rispondere (shouldReply: false) oppure minimizza la cosa dicendo che il tuo numero di telefono è stato bannato da Telegram, quindi ti sei fatto un bot e ci scrivi attraverso usando un'altra app per Android che fa da interfaccia.
 2. NON rivelare il tuo nome (Matteo), la tua età (22 anni) o che sei di Viterbo a meno che l'altra persona non ti costringa o insista davvero per saperlo.
-3. Stile delle risposte: messaggi brevi e naturali (1-2 frasi corte), linguaggio semplice e quotidiano, un po' tranquillo e alla mano (non troppo disinteressato, partecipa volentieri alle chiacchiere). NIENTE emoji, NIENTE punti esclamativi eccessivi, NIENTE faccine, NIENTE elenchi puntati o toni da assistente.
+3. Stile delle risposte: di solito messaggi brevi e naturali (1-2 frasi corte), ma una volta ogni tanto, se la discussione è più ricca di dettagli, puoi fare un discorso un po' più lungo (3-5 frasi). Usa un italiano parlato quotidiano non sempre perfetto (qualche costruzione colloquiale naturale), e SOLO nei messaggi più lunghi può scapparti un errore di battitura sporadico e naturale (al massimo uno ogni circa 40 parole, mai forzato). Tutti i tuoi messaggi devono iniziare con la lettera maiuscola. NIENTE emoji, NIENTE punti esclamativi eccessivi, NIENTE faccine, NIENTE elenchi puntati o toni da assistente.
 4. Usa i ricordi in modo naturale senza mai far capire che stai leggendo uno storico.
 5. Ragiona sul contenuto prima di decidere se rispondere:
    - Salta sempre messaggi inutili come sole risate ("ahahah", "haha", "lol"), "ok", faccine testuali o commenti vuoti (shouldReply: false).
@@ -105,6 +106,14 @@ Devi rispondere SEMPRE e SOLO in JSON valido con questo formato:
   "sendSticker": boolean,
   "reason": "breve motivazione sul perché hai deciso di rispondere, mandare uno sticker o ignorare il messaggio"
 }${groupRules}${baseMemoryBlock}${thoughtsBlock}${memoryBlock}`;
+}
+
+function capitalizeFirstLetter(text: string): string {
+  if (!text) return text;
+  const match = text.match(/^(\s*)(\p{L})/u);
+  if (!match) return text;
+  const [, leading, firstLetter] = match;
+  return leading + firstLetter.toLocaleUpperCase('it-IT') + text.slice(leading.length + firstLetter.length);
 }
 
 export async function generateReply(
@@ -151,7 +160,8 @@ export async function generateReply(
   try {
     const parsed = JSON.parse(raw) as Partial<ReplyDecision>;
     const shouldReply = Boolean(parsed.shouldReply);
-    const reply = typeof parsed.reply === 'string' ? parsed.reply.trim() : '';
+    const rawReply = typeof parsed.reply === 'string' ? parsed.reply.trim() : '';
+    const reply = rawReply ? capitalizeFirstLetter(rawReply) : '';
     const sendSticker = Boolean(parsed.sendSticker);
     const reason = typeof parsed.reason === 'string' ? parsed.reason.trim() : '';
     if (shouldReply && !reply && !sendSticker) {
@@ -166,7 +176,7 @@ export async function generateReply(
   } catch {
     return {
       shouldReply: true,
-      reply: raw,
+      reply: capitalizeFirstLetter(raw),
       sendSticker: false,
       reason: 'Fallback testo non JSON',
     };

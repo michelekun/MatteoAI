@@ -79,21 +79,21 @@ export function createBot(): Bot {
   const bot = new Bot(config.telegramBotToken);
 
   bot.command('start', async (ctx) => {
-    await ctx.reply('ehi, dimmi');
+    await ctx.reply('Ehi, dimmi');
   });
 
   bot.command('reset', async (ctx) => {
     if (!ctx.from) return;
     const userId = String(ctx.from.id);
     await clearConversation(userId, false);
-    await ctx.reply('ok, azzerata la chat recente');
+    await ctx.reply('Ok, azzerata la chat recente');
   });
 
   bot.command('dimentica', async (ctx) => {
     if (!ctx.from) return;
     const userId = String(ctx.from.id);
     await clearConversation(userId, true);
-    await ctx.reply('ok, ripartiamo da zero');
+    await ctx.reply('Ok, ripartiamo da zero');
   });
 
   bot.command('memoria', async (ctx) => {
@@ -101,7 +101,7 @@ export function createBot(): Bot {
     const userId = String(ctx.from.id);
     const profile = await getUserProfile(userId);
     if (profile.memories.length === 0) {
-      await ctx.reply('niente ancora');
+      await ctx.reply('Niente ancora');
       return;
     }
     const list = profile.memories.map((m) => `- ${m}`).join('\n');
