@@ -70,39 +70,50 @@ export function createBot(): Bot {
   bot.on('message:text', async (ctx) => {
     if (!ctx.from) return;
     const userId = String(ctx.from.id);
+    const isGroup = ctx.chat.type === 'group' || ctx.chat.type === 'supergroup';
+    const chatKey = isGroup ? `group_${ctx.chat.id}` : userId;
     const userText = ctx.message.text.trim();
     if (!userText) return;
 
     // Evita risposte duplicate se Telegram ritenta il webhook durante il ritardo
-    const claimed = await claimMessageProcessing(userId, ctx.message.message_id);
+    const claimed = await claimMessageProcessing(chatKey, ctx.message.message_id);
     if (!claimed) {
-      console.log(`[Duplicate skipped] user=${userId} msg=${ctx.message.message_id}`);
+      console.log(`[Duplicate skipped] chat=${chatKey} msg=${ctx.message.message_id}`);
       return;
     }
 
+    const botUsername = ctx.me?.username?.toLowerCase();
+    const isMentioned = botUsername
+      ? userText.toLowerCase().includes(`@${botUsername}`)
+      : false;
+    const isReplyToBot = ctx.message.reply_to_message?.from?.id === ctx.me?.id;
+    const isAddressedToBot = !isGroup || isMentioned || isReplyToBot;
+
+    const senderLabel = ctx.from.first_name || ctx.from.username || userId;
+    const storedUserText = isGroup ? `[${senderLabel}]: ${userText}` : userText;
+
     const [profile, history] = await Promise.all([
       getUserProfile(userId),
-      getRecentMessages(userId),
+      getRecentMessages(chatKey),
     ]);
 
     // Registra sempre ogni messaggio ricevuto su Firestore
     await Promise.all([
-      saveSingleMessage(userId, 'user', userText),
+      saveSingleMessage(chatKey, 'user', storedUserText),
       upsertUserInfo(userId, {
         firstName: ctx.from.first_name,
         username: ctx.from.username,
       }),
     ]);
 
-    const decision = await generateReply(
-      userText,
-      history,
-      profile.memories,
-      ctx.from.first_name
-    );
+    const decision = await generateReply(storedUserText, history, profile.memories, {
+      userName: ctx.from.first_name,
+      isGroup,
+      isAddressedToBot,
+    });
 
     if (!decision.shouldReply) {
-      console.log(`[Skip reply] user=${userId} reason=${decision.reason}`);
+      console.log(`[Skip reply] chat=${chatKey} user=${userId} reason=${decision.reason}`);
       const memoryTask = extractAndUpdateMemories(userText, '', profile.memories)
         .then((updated) => (updated ? updateMemories(userId, updated) : undefined))
         .catch((err) => console.error('[Memory error]', err));
@@ -116,7 +127,7 @@ export function createBot(): Bot {
 
     const delayMs = getRandomDelayMs();
     console.log(
-      `[Reply scheduled] user=${userId} delay=${Math.round(delayMs / 1000)}s reason=${decision.reason}`
+      `[Reply scheduled] chat=${chatKey} user=${userId} delay=${Math.round(delayMs / 1000)}s reason=${decision.reason}`
     );
     await sleep(delayMs);
 
@@ -132,7 +143,7 @@ export function createBot(): Bot {
 
     const persistTask = (async () => {
       try {
-        await saveSingleMessage(userId, 'model', decision.reply);
+        await saveSingleMessage(chatKey, 'model', decision.reply);
         const updatedMemories = await extractAndUpdateMemories(
           userText,
           decision.reply,

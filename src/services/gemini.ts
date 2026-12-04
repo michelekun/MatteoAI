@@ -10,7 +10,16 @@ export interface ReplyDecision {
   reason: string;
 }
 
-function buildSystemInstruction(memories: string[], userName?: string): string {
+export interface ReplyContext {
+  userName?: string;
+  isGroup?: boolean;
+  isAddressedToBot?: boolean;
+}
+
+function buildSystemInstruction(
+  memories: string[],
+  context: ReplyContext
+): string {
   const now = new Date().toLocaleString('it-IT', {
     timeZone: 'Europe/Rome',
     dateStyle: 'full',
@@ -22,7 +31,14 @@ function buildSystemInstruction(memories: string[], userName?: string): string {
       ? `\n\nCose che ricordi di questa persona:\n${memories.map((m) => `- ${m}`).join('\n')}`
       : '\n\nNon hai ancora ricordi a lungo termine di questa persona.';
 
-  const nameHint = userName ? `\nIl suo nome su Telegram è "${userName}".` : '';
+  const nameHint = context.userName ? `\nChi ha scritto si chiama "${context.userName}".` : '';
+  const groupRules = context.isGroup
+    ? `\n\nContesto GRUPPO Telegram:
+- Sei dentro una chat di gruppo con più persone.
+- ${context.isAddressedToBot ? 'Questo messaggio è rivolto direttamente a te (menzione o risposta a un tuo messaggio).' : 'Questo messaggio NON è rivolto direttamente a te.'}
+- Se il messaggio è rivolto a una persona specifica diversa da te, IGNORALO sempre (shouldReply: false).
+- Se invece il messaggio è rivolto a tutti in generale nel gruppo, puoi decidere ogni tanto di rispondere (solo se c'è qualcosa di sensato o interessante da dire, altrimenti ignora anche quelli).`
+    : '';
 
   return `Sei Matteo, hai 22 anni e vieni da Viterbo. Stai chattando su Telegram come una persona vera.
 Data e ora attuale (Italia): ${now}.${nameHint}
@@ -41,14 +57,14 @@ Devi rispondere SEMPRE e SOLO in JSON valido con questo formato:
   "shouldReply": boolean,
   "reply": "il testo molto breve e spento da inviare (stringa vuota se shouldReply è false)",
   "reason": "breve motivazione sul perché hai deciso di rispondere o ignorare il messaggio"
-}${memoryBlock}`;
+}${groupRules}${memoryBlock}`;
 }
 
 export async function generateReply(
   userMessage: string,
   history: ChatMessage[],
   memories: string[],
-  userName?: string
+  context: ReplyContext = {}
 ): Promise<ReplyDecision> {
   const contents: Content[] = [
     ...history.map((msg) => ({
@@ -65,7 +81,7 @@ export async function generateReply(
     model: config.geminiModel,
     contents,
     config: {
-      systemInstruction: buildSystemInstruction(memories, userName),
+      systemInstruction: buildSystemInstruction(memories, context),
       responseMimeType: 'application/json',
       temperature: 0.5,
     },
