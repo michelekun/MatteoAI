@@ -194,11 +194,9 @@ export function createBot(): Bot {
     const inConversationMode =
       !stateExpired &&
       (rawState.inConversationMode ||
-        (activeStreakRemaining > 0 && isWithinOneMinuteWindow && isReplyToBot));
+        (activeStreakRemaining > 0 && isWithinOneMinuteWindow));
 
-    // Entro 1 minuto legge tutti i messaggi; fuori dalla finestra richiede almeno che sia rivolto a lui se già in conversation mode
-    const effectiveConversationMode =
-      inConversationMode && (isAddressedToBot || isWithinOneMinuteWindow);
+    const effectiveConversationMode = inConversationMode;
     const activityLevel = romeHour >= 23 || romeHour < 2 ? 'low' : 'normal';
 
     const decision = await generateReply(storedUserText, history, profile.memories, {
