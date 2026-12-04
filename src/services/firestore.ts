@@ -1,0 +1,167 @@
+import fs from 'node:fs';
+import { initializeApp, cert, applicationDefault, getApps } from 'firebase-admin/app';
+import { getFirestore, Timestamp, FieldValue, type QueryDocumentSnapshot } from 'firebase-admin/firestore';
+import { config } from '../config.js';
+
+export interface ChatMessage {
+  role: 'user' | 'model';
+  text: string;
+  timestamp: Date;
+}
+
+export interface UserProfile {
+  firstName?: string;
+  username?: string;
+  memories: string[];
+}
+
+function initFirebase() {
+  if (getApps().length > 0) {
+    return;
+  }
+
+  if (config.firebaseServiceAccountJson) {
+    const serviceAccount = JSON.parse(config.firebaseServiceAccountJson);
+    initializeApp({ credential: cert(serviceAccount) });
+    return;
+  }
+
+  if (config.firebaseCredentialsPath) {
+    if (!fs.existsSync(config.firebaseCredentialsPath)) {
+      throw new Error(
+        `File credenziali Firebase non trovato in: ${config.firebaseCredentialsPath}\n` +
+          `Salva il file JSON del Service Account in quel percorso (es. firebase-credentials.json) oppure imposta FIREBASE_SERVICE_ACCOUNT.`
+      );
+    }
+    const serviceAccount = JSON.parse(
+      fs.readFileSync(config.firebaseCredentialsPath, 'utf-8')
+    );
+    initializeApp({ credential: cert(serviceAccount) });
+    return;
+  }
+
+  initializeApp({ credential: applicationDefault() });
+}
+
+initFirebase();
+const db = getFirestore();
+
+const usersCollection = db.collection('users');
+
+export async function getUserProfile(userId: string): Promise<UserProfile> {
+  const doc = await usersCollection.doc(userId).get();
+  if (!doc.exists) {
+    return { memories: [] };
+  }
+  const data = doc.data() ?? {};
+  return {
+    firstName: typeof data.firstName === 'string' ? data.firstName : undefined,
+    username: typeof data.username === 'string' ? data.username : undefined,
+    memories: Array.isArray(data.memories)
+      ? data.memories.filter((m: unknown): m is string => typeof m === 'string')
+      : [],
+  };
+}
+
+export async function upsertUserInfo(
+  userId: string,
+  info: { firstName?: string; username?: string }
+): Promise<void> {
+  const payload: Record<string, unknown> = {
+    updatedAt: FieldValue.serverTimestamp(),
+  };
+  if (info.firstName) payload.firstName = info.firstName;
+  if (info.username) payload.username = info.username;
+
+  await usersCollection.doc(userId).set(payload, { merge: true });
+}
+
+export async function getRecentMessages(
+  userId: string,
+  limit = config.historyLimit
+): Promise<ChatMessage[]> {
+  const snapshot = await usersCollection
+    .doc(userId)
+    .collection('messages')
+    .orderBy('timestamp', 'desc')
+    .limit(limit)
+    .get();
+
+  const messages: ChatMessage[] = snapshot.docs.map((doc: QueryDocumentSnapshot) => {
+    const data = doc.data();
+    const ts = data.timestamp instanceof Timestamp ? data.timestamp.toDate() : new Date();
+    return {
+      role: data.role === 'model' ? 'model' : 'user',
+      text: typeof data.text === 'string' ? data.text : '',
+      timestamp: ts,
+    };
+  });
+
+  return messages.reverse();
+}
+
+export async function saveMessagePair(
+  userId: string,
+  userText: string,
+  modelText: string
+): Promise<void> {
+  const messagesRef = usersCollection.doc(userId).collection('messages');
+  const now = Date.now();
+  const batch = db.batch();
+
+  batch.set(messagesRef.doc(), {
+    role: 'user',
+    text: userText,
+    timestamp: Timestamp.fromMillis(now),
+  });
+
+  batch.set(messagesRef.doc(), {
+    role: 'model',
+    text: modelText,
+    timestamp: Timestamp.fromMillis(now + 1),
+  });
+
+  await batch.commit();
+}
+
+export async function updateMemories(
+  userId: string,
+  memories: string[]
+): Promise<void> {
+  const trimmed = memories
+    .map((m) => m.trim())
+    .filter(Boolean)
+    .slice(0, config.maxMemories);
+
+  await usersCollection.doc(userId).set(
+    {
+      memories: trimmed,
+      updatedAt: FieldValue.serverTimestamp(),
+    },
+    { merge: true }
+  );
+}
+
+export async function clearConversation(
+  userId: string,
+  alsoMemories = false
+): Promise<void> {
+  const messagesRef = usersCollection.doc(userId).collection('messages');
+  const snapshot = await messagesRef.get();
+
+  if (!snapshot.empty) {
+    const batch = db.batch();
+    snapshot.docs.forEach((doc: QueryDocumentSnapshot) => batch.delete(doc.ref));
+    await batch.commit();
+  }
+
+  if (alsoMemories) {
+    await usersCollection.doc(userId).set(
+      {
+        memories: [],
+        updatedAt: FieldValue.serverTimestamp(),
+      },
+      { merge: true }
+    );
+  }
+}

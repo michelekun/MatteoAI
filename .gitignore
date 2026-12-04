@@ -1,0 +1,8 @@
+node_modules/
+dist/
+.env
+.env.local
+firebase-credentials.json
+*serviceAccount*.json
+*service-account*.json
+*-firebase-adminsdk-*.json
