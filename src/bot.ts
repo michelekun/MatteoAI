@@ -126,13 +126,53 @@ export function createBot(): Bot {
     }
   });
 
+  // Registra i messaggi vocali in attesa che Scribacchino li trascriva
+  bot.on(['message:voice', 'message:audio'], async (ctx) => {
+    if (!ctx.from || ctx.from.is_bot) return;
+    const isGroup = ctx.chat.type === 'group' || ctx.chat.type === 'supergroup';
+    const chatKey = isGroup ? `group_${ctx.chat.id}` : String(ctx.from.id);
+    const isReplyToBot = ctx.message.reply_to_message?.from?.id === ctx.me?.id;
+    const senderName = ctx.from.first_name || ctx.from.username || String(ctx.from.id);
+
+    try {
+      await updateConversationState(chatKey, {
+        pendingVoice: {
+          senderId: String(ctx.from.id),
+          senderName,
+          messageId: ctx.message.message_id,
+          isReplyToBot,
+          timestampMs: Date.now(),
+        },
+        ...(typeof ctx.message.message_thread_id === 'number'
+          ? { lastTopicThreadId: ctx.message.message_thread_id }
+          : {}),
+      });
+      console.log(`[Voice recorded, waiting for Scribacchino] chat=${chatKey} from=${senderName}`);
+    } catch (err) {
+      console.error('[Voice record error]', err);
+    }
+  });
+
   bot.on('message:text', async (ctx) => {
     if (!ctx.from) return;
-    const userId = String(ctx.from.id);
     const isGroup = ctx.chat.type === 'group' || ctx.chat.type === 'supergroup';
-    const chatKey = isGroup ? `group_${ctx.chat.id}` : userId;
+    const chatKey = isGroup ? `group_${ctx.chat.id}` : String(ctx.from.id);
     const userText = ctx.message.text.trim();
     if (!userText) return;
+
+    const replyMsg = ctx.message.reply_to_message;
+    const fromNameLower = (ctx.from.first_name || '').toLowerCase();
+    const fromUserLower = (ctx.from.username || '').toLowerCase();
+    const isScribacchino =
+      ctx.from.is_bot &&
+      (fromNameLower.includes('scribacchino') ||
+        fromUserLower.includes('scribacchino') ||
+        Boolean(replyMsg?.voice || replyMsg?.audio));
+
+    // Ignora altri bot che non siano Scribacchino
+    if (ctx.from.is_bot && !isScribacchino) {
+      return;
+    }
 
     // Evita risposte duplicate se Telegram ritenta il webhook durante il ritardo
     const claimed = await claimMessageProcessing(chatKey, ctx.message.message_id);
@@ -141,17 +181,41 @@ export function createBot(): Bot {
       return;
     }
 
+    // I bot Telegram non possono votare ai sondaggi: ignora sempre i tag/risposte a un sondaggio
+    if (replyMsg?.poll) {
+      console.log(`[Skip poll reply] chat=${chatKey} user=${ctx.from.id}`);
+      return;
+    }
+
+    const preState = isScribacchino ? await getConversationState(chatKey) : null;
+    const pendingVoice =
+      preState?.pendingVoice && Date.now() - preState.pendingVoice.timestampMs <= 120_000
+        ? preState.pendingVoice
+        : null;
+
+    if (isScribacchino && !pendingVoice && !replyMsg?.voice && !replyMsg?.audio) {
+      return;
+    }
+
+    const userId = pendingVoice ? pendingVoice.senderId : String(ctx.from.id);
+    const senderLabel = pendingVoice
+      ? pendingVoice.senderName
+      : ctx.from.first_name || ctx.from.username || userId;
+    const targetReplyMessageId = pendingVoice
+      ? pendingVoice.messageId
+      : ctx.message.message_id;
+
+    if (isScribacchino && pendingVoice) {
+      await updateConversationState(chatKey, { pendingVoice: null });
+    }
+
     const botUsername = ctx.me?.username?.toLowerCase();
     const isMentioned = botUsername
       ? userText.toLowerCase().includes(`@${botUsername}`)
       : false;
-    const replyMsg = ctx.message.reply_to_message;
-    // I bot Telegram non possono votare ai sondaggi: ignora sempre i tag/risposte a un sondaggio
-    if (replyMsg?.poll) {
-      console.log(`[Skip poll reply] chat=${chatKey} user=${userId}`);
-      return;
-    }
-    const isReplyToBot = replyMsg?.from?.id === ctx.me?.id;
+    const isReplyToBot = pendingVoice
+      ? pendingVoice.isReplyToBot
+      : replyMsg?.from?.id === ctx.me?.id;
     const isTaggedOnQuotedMessage = Boolean(isMentioned && replyMsg && !isReplyToBot);
     const isAddressedToBot = !isGroup || isMentioned || isReplyToBot;
 
@@ -164,7 +228,6 @@ export function createBot(): Bot {
           }
         : undefined;
 
-    const senderLabel = ctx.from.first_name || ctx.from.username || userId;
     const replyTargetAuthor = isReplyToBot
       ? 'Matteo'
       : replyMsg?.from?.first_name || replyMsg?.from?.username;
@@ -174,25 +237,29 @@ export function createBot(): Bot {
         ? `${replySnippetRaw.slice(0, 80)}...`
         : replySnippetRaw;
 
-    let storedUserText = userText;
+    const effectiveText = pendingVoice ? `[messaggio vocale trascritto] ${userText}` : userText;
+    let storedUserText = effectiveText;
     if (isGroup) {
-      if (replyMsg && replyTargetAuthor) {
+      if (replyMsg && replyTargetAuthor && !pendingVoice) {
         const snippetPart = replySnippet ? `: "${replySnippet}"` : '';
-        storedUserText = `[${senderLabel} -> in risposta a ${replyTargetAuthor}${snippetPart}]: ${userText}`;
+        storedUserText = `[${senderLabel} -> in risposta a ${replyTargetAuthor}${snippetPart}]: ${effectiveText}`;
       } else {
-        storedUserText = `[${senderLabel}]: ${userText}`;
+        storedUserText = `[${senderLabel}]: ${effectiveText}`;
       }
     }
 
     // Registra subito il messaggio ricevuto su Firestore
     const [profile, rawState] = await Promise.all([
       getUserProfile(userId),
-      getConversationState(chatKey),
+      preState ? Promise.resolve(preState) : getConversationState(chatKey),
       saveSingleMessage(chatKey, 'user', storedUserText),
       upsertUserInfo(userId, {
-        firstName: ctx.from.first_name,
-        username: ctx.from.username,
+        firstName: pendingVoice ? pendingVoice.senderName : ctx.from.first_name,
+        username: pendingVoice ? undefined : ctx.from.username,
       }),
+      ...(typeof ctx.message.message_thread_id === 'number'
+        ? [updateConversationState(chatKey, { lastTopicThreadId: ctx.message.message_thread_id })]
+        : []),
     ]);
 
     // Tra le 02:00 e le 08:00 (ora italiana) non risponde mai
@@ -241,7 +308,7 @@ export function createBot(): Bot {
     const baseMemory = chatProfile ? chatProfile.baseMemory : profile.baseMemory;
 
     const decision = await generateReply(storedUserText, freshHistory, profile.memories, {
-      userName: ctx.from.first_name,
+      userName: senderLabel,
       isGroup,
       isAddressedToBot,
       isTaggedOnQuotedMessage,
@@ -292,7 +359,7 @@ export function createBot(): Bot {
         for (let i = 0; i < chunks.length; i++) {
           await ctx.reply(chunks[i], {
             ...(m === 0 && i === 0
-              ? { reply_parameters: { message_id: ctx.message.message_id } }
+              ? { reply_parameters: { message_id: targetReplyMessageId } }
               : {}),
           });
         }
@@ -303,7 +370,7 @@ export function createBot(): Bot {
       const stickerId = await pickRandomSticker(bot);
       if (stickerId) {
         await ctx.replyWithSticker(stickerId, {
-          reply_parameters: { message_id: ctx.message.message_id },
+          reply_parameters: { message_id: targetReplyMessageId },
         });
       }
     }

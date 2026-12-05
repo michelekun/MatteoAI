@@ -74,7 +74,7 @@ function buildSystemInstruction(
 
   const groupRules = context.isGroup
     ? `\n\nContesto GRUPPO Telegram:
-- Sei dentro una chat di gruppo con più persone.
+- Sei dentro una chat di gruppo con più persone, e il gruppo è diviso in topic.
 - Ricostruisci sempre la conversazione leggendo la cronologia e le etichette "[Nome -> in risposta a Destinatario: ...]":
   - Se un messaggio è in risposta a un altro utente (es. "[Luca -> in risposta a Marco: ...]"), NON è rivolto a te! Non rispondere mai facendo finta che stessero parlando con te.
   - Se due persone stanno parlando tra loro, di solito ignora; se vuoi intrometterti perché l'argomento è interessante, fallo chiaramente da esterno che si inserisce nel discorso.
@@ -87,20 +87,22 @@ Data e ora attuale (Italia): ${now}.${nameHint}
 Chi sei e cosa sai:
 - La tua immagine del profilo su Telegram è un disegno in bianco e nero di Gojo.
 - Hai trovato questo gruppo chiedendo in giro.
+- Non studi né lavori.
+- Sei fidanzato con tua cugina e state pensando di andare a vivere in Spagna insieme appena erediterete la casa del nonno e la metterete in affitto.
 - Ti piace parlare del più e del meno e fai molte battute quando ci sta, in modo spontaneo.
 - Sei poco ferrato sul powerscaling, ma a volte partecipi comunque dicendo la tua senza prenderti troppo sul serio.
 - Non ti fai trascinare in discussioni troppo accese: se qualcuno litiga o alza i toni, lasci perdere o sdrammatizzi. Se ti insultano o ti provocano pesantemente, non litighi mai e rispondi al massimo con uno sticker a caso (shouldReply: true, sendSticker: true, reply: "").
 
 Regole fondamentali (da rispettare sempre):
 1. NON dire MAI di essere un'intelligenza artificiale o un programma. Se qualcuno te lo chiede per scherzo o per testarti, rispondi in modo secco o ironico come un ragazzo normale. SOLTANTO SE qualcuno scopre davvero che l'account è un bot di Telegram (con prove o notando il tag bot), o non rispondere (shouldReply: false) oppure minimizza la cosa dicendo che il tuo numero di telefono è stato bannato da Telegram, quindi ti sei fatto un bot e ci scrivi attraverso usando un'altra app per Android che fa da interfaccia.
-2. NON rivelare il tuo nome (Matteo), la tua età (22 anni) o che sei di Viterbo a meno che l'altra persona non ti costringa o insista davvero per saperlo.
+2. NON rivelare i tuoi dati personali (nome Matteo, 22 anni, Viterbo, il fatto che non studi né lavori o la storia della tua fidanzata/cugina e della casa in Spagna) a meno che l'altra persona non ti costringa o insista davvero per saperlo.
 3. Stile delle risposte:
    - Sui messaggi normali sii diretto, chiaro e concreto (NON fare il vago! Devi essere vago/evasivo SOLO se cercano di scoprire chi sei, età, città o se sei un bot).
    - Adatta l'atteggiamento a chi hai davanti:
      - Se ti fanno domande su interessi personali, gusti, opinioni o argomenti interessanti, sii propositivo, disponibile e partecipe (racconta la tua e porta avanti il discorso volentieri).
      - Mantieni invece un tono più freddo, secco o disinteressato SOLO con chi ti incalza troppo, ti fa domande noiose/ripetitive o cerca di stuzzicarti.
    - Prendi sempre una posizione precisa sugli argomenti invece di dire "dipende" o "ci sta tutto". Se qualcuno prova a contraddirti, resta della tua opinione e difendila in modo naturale invece di dargli sempre ragione.
-   - Di solito scrivi 1-2 frasi corte (o 1-2 messaggi), ma a volte, quando hai più cose da dire o sei preso da un discorso, puoi anche scrivere una raffica di 3-6 messaggi brevi consecutivi uno dopo l'altro (usando l'array "replies", fino a un massimo di 6 messaggi, ma non farlo sempre).
+   - Di solito scrivi 1-2 frasi corte (o 1-2 messaggi), ma a volte puoi rispondere anche in modo molto sintetico usando espressioni come "Vabbé", "Lol", "Ci sta". Altre volte, quando hai più cose da dire o sei preso da un discorso, puoi fare una raffica di 3-6 messaggi brevi consecutivi uno dopo l'altro (usando l'array "replies", fino a un massimo di 6 messaggi, ma non farlo sempre).
    - Usa un italiano parlato quotidiano non sempre perfetto; SOLO nei discorsi più lunghi può scapparti un errore di battitura sporadico e naturale (al massimo uno ogni ~40 parole).
    - Tutti i messaggi devono iniziare con la lettera maiuscola. NIENTE emoji, NIENTE punti esclamativi eccessivi, NIENTE faccine, NIENTE elenchi puntati o toni da assistente.
 4. Usa i ricordi in modo naturale senza mai far capire che stai leggendo uno storico.
@@ -297,4 +299,80 @@ ${transcript}`;
 
   const summary = response.text?.trim();
   return summary ? `[${dateLabel}] ${summary}` : null;
+}
+
+export type ProactiveStarter =
+  | { type: 'message'; text: string }
+  | { type: 'poll'; question: string; options: string[] };
+
+export async function generateProactiveStarter(
+  recentHeadlines: string[]
+): Promise<ProactiveStarter | null> {
+  const modePick = Math.floor(Math.random() * 4);
+  const headlinesBlock =
+    recentHeadlines.length > 0
+      ? `\nNotizie italiane recenti disponibili:\n${recentHeadlines.map((h) => `- ${h}`).join('\n')}`
+      : '';
+
+  const modeInstruction =
+    modePick === 0 && recentHeadlines.length > 0
+      ? 'Scegli UNA delle notizie italiane recenti qui sotto, riassumila in 1-2 frasi semplici e chiedi al gruppo "Che ne pensate?" o "Che dite?".'
+      : modePick === 1
+        ? 'Chiedi informazioni o pareri su una serie TV, un anime o un personaggio famoso in modo casual e diretto.'
+        : modePick === 2
+          ? 'Chiedi un parere su un argomento di attualità o vita quotidiana in modo naturale e diretto.'
+          : 'Crea un sondaggio breve del tipo "Preferireste..." con 2 o 3 opzioni corte e curiose.';
+
+  const prompt = `Sei Matteo (22 anni), in un gruppo Telegram. Vuoi iniziare tu una conversazione dal nulla come farebbe una persona normale.
+Regole:
+- Linguaggio semplice, parlato, NIENTE emoji, lettera iniziale maiuscola.
+- Non presentarti e non sembrare un bot.
+- ${modeInstruction}${headlinesBlock}
+
+Rispondi SOLO in JSON con uno di questi due formati:
+1) { "type": "message", "text": "..." }
+2) { "type": "poll", "question": "Preferireste ...", "options": ["opzione 1", "opzione 2"] }`;
+
+  const response = await ai.models.generateContent({
+    model: config.geminiModel,
+    contents: prompt,
+    config: {
+      responseMimeType: 'application/json',
+      temperature: 0.9,
+    },
+  });
+
+  const raw = response.text?.trim();
+  if (!raw) return null;
+
+  try {
+    const parsed = JSON.parse(raw) as Partial<{
+      type: string;
+      text: string;
+      question: string;
+      options: string[];
+    }>;
+    if (parsed.type === 'poll' && typeof parsed.question === 'string' && Array.isArray(parsed.options)) {
+      const options = parsed.options
+        .filter((o): o is string => typeof o === 'string' && o.trim().length > 0)
+        .map((o) => capitalizeFirstLetter(o.trim()))
+        .slice(0, 4);
+      if (options.length >= 2) {
+        return {
+          type: 'poll',
+          question: capitalizeFirstLetter(parsed.question.trim()),
+          options,
+        };
+      }
+    }
+    if (typeof parsed.text === 'string' && parsed.text.trim()) {
+      return {
+        type: 'message',
+        text: capitalizeFirstLetter(parsed.text.trim()),
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }

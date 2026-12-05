@@ -18,11 +18,21 @@ export interface UserProfile {
   lastSummaryAtMs?: number;
 }
 
+export interface PendingVoiceInfo {
+  senderId: string;
+  senderName: string;
+  messageId: number;
+  isReplyToBot: boolean;
+  timestampMs: number;
+}
+
 export interface ConversationState {
   activeStreakRemaining: number;
   lastBotReplyAtMs: number;
   inConversationMode: boolean;
   lastInterlocutorId?: string;
+  lastTopicThreadId?: number;
+  pendingVoice?: PendingVoiceInfo | null;
 }
 
 function parseServiceAccount(raw: string): Record<string, string> {
@@ -322,12 +332,18 @@ export async function getConversationState(
     inConversationMode: Boolean(state.inConversationMode),
     lastInterlocutorId:
       typeof state.lastInterlocutorId === 'string' ? state.lastInterlocutorId : undefined,
+    lastTopicThreadId:
+      typeof state.lastTopicThreadId === 'number' ? state.lastTopicThreadId : undefined,
+    pendingVoice:
+      state.pendingVoice && typeof state.pendingVoice === 'object'
+        ? (state.pendingVoice as PendingVoiceInfo)
+        : null,
   };
 }
 
 export async function updateConversationState(
   chatKey: string,
-  state: ConversationState
+  state: Partial<ConversationState>
 ): Promise<void> {
   await usersCollection.doc(chatKey).set(
     {
