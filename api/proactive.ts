@@ -77,6 +77,12 @@ export default async function (_req: IncomingMessage, res: ServerResponse) {
     const targetKey = groupKeys[Math.floor(Math.random() * groupKeys.length)];
     const chatId = Number(targetKey.replace('group_', ''));
     const state = await getConversationState(targetKey);
+    if ((state.restingUntilMs ?? 0) > Date.now()) {
+      res.statusCode = 200;
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify({ ok: true, skipped: 'resting' }));
+      return;
+    }
     const threadOpt =
       typeof state.lastTopicThreadId === 'number'
         ? { message_thread_id: state.lastTopicThreadId }

@@ -22,6 +22,9 @@ const MIN_DELAY_VERCEL_MS = 10_000;
 const MAX_DELAY_VERCEL_MS = 22_000; // 10-22s su Vercel per lasciare margine a eventuali raffiche di messaggi sotto i 60s
 const CONVERSATION_REPLY_WINDOW_MS = 60_000; // 1 minuto
 const STREAK_EXPIRY_MS = 30 * 60_000; // 30 minuti di inattività azzerano la streak
+const MAX_MESSAGES_BEFORE_REST = 10;
+const MIN_REST_MS = 2 * 60 * 60_000; // 2 ore
+const MAX_REST_MS = 4 * 60 * 60_000; // 4 ore
 
 function getTypingPauseMs(text: string): number {
   const words = text.trim().split(/\s+/).filter(Boolean).length;
@@ -270,6 +273,30 @@ export function createBot(): Bot {
     }
 
     const nowMs = Date.now();
+    let restingUntilMs = rawState.restingUntilMs ?? 0;
+    let restEndedAtMs = rawState.restEndedAtMs ?? 0;
+    let messagesSentInSession = rawState.messagesSentInSession ?? 0;
+
+    // Se ha finito di riposare, segna l'orario di risveglio per leggere solo i messaggi nuovi
+    if (restingUntilMs > 0 && nowMs >= restingUntilMs) {
+      restEndedAtMs = restingUntilMs;
+      restingUntilMs = 0;
+      messagesSentInSession = 0;
+      await updateConversationState(chatKey, {
+        restingUntilMs: 0,
+        restEndedAtMs,
+        messagesSentInSession: 0,
+      });
+    }
+
+    // Se è in riposo (ha già inviato ~10 messaggi), non risponde a meno che non sia taggato su un messaggio
+    if (restingUntilMs > nowMs && !isTaggedOnQuotedMessage && !isMentioned) {
+      console.log(
+        `[Resting] chat=${chatKey} until=${new Date(restingUntilMs).toISOString()}`
+      );
+      return;
+    }
+
     const stateExpired =
       rawState.lastBotReplyAtMs > 0 && nowMs - rawState.lastBotReplyAtMs > STREAK_EXPIRY_MS;
     const activeStreakRemaining = stateExpired ? 0 : rawState.activeStreakRemaining;
@@ -298,7 +325,12 @@ export function createBot(): Bot {
       isGroup ? getUserProfile(chatKey) : Promise.resolve(null),
     ]);
     // Rimuove l'eventuale ultima copia del messaggio corrente appena salvato su Firestore per non duplicarlo nel prompt
-    const freshHistory = [...freshHistoryRaw];
+    // e dopo un riposo ignora la vecchia conversazione leggendo solo i messaggi nuovi (a meno di tag su msg vecchio)
+    const freshHistory = freshHistoryRaw.filter((m) =>
+      restEndedAtMs > 0 && !isTaggedOnQuotedMessage
+        ? m.timestamp.getTime() >= restEndedAtMs
+        : true
+    );
     for (let i = freshHistory.length - 1; i >= 0; i--) {
       if (freshHistory[i]?.role === 'user' && freshHistory[i]?.text === storedUserText) {
         freshHistory.splice(i, 1);
@@ -375,12 +407,31 @@ export function createBot(): Bot {
       }
     }
 
-    // Calcola nuovo stato della streak / modalità conversazione
-    const nextConversationMode = effectiveConversationMode || isWithinOneMinuteWindow;
-    const nextStreak =
-      activeStreakRemaining > 0
+    // Calcola nuovo stato della streak / modalità conversazione / eventuale riposo dopo ~10 messaggi
+    const sentCount = Math.max(1, decision.replies.length);
+    const updatedSessionCount = messagesSentInSession + sentCount;
+    const shouldRestNow = updatedSessionCount >= MAX_MESSAGES_BEFORE_REST;
+
+    const nextConversationMode = shouldRestNow
+      ? false
+      : effectiveConversationMode || isWithinOneMinuteWindow;
+    const nextStreak = shouldRestNow
+      ? 0
+      : activeStreakRemaining > 0
         ? Math.max(nextConversationMode ? 1 : 0, activeStreakRemaining - 1)
         : 3 + Math.floor(Math.random() * 2); // nuova streak di 3 o 4 messaggi
+
+    const nextRestingUntilMs = shouldRestNow
+      ? Date.now() +
+        MIN_REST_MS +
+        Math.floor(Math.random() * (MAX_REST_MS - MIN_REST_MS + 1))
+      : restingUntilMs;
+
+    if (shouldRestNow) {
+      console.log(
+        `[Entering rest] chat=${chatKey} sentInSession=${updatedSessionCount} until=${new Date(nextRestingUntilMs).toISOString()}`
+      );
+    }
 
     const savedBotText =
       decision.replies.length > 0 ? decision.replies.join(' | ') : '[sticker]';
@@ -392,7 +443,9 @@ export function createBot(): Bot {
             activeStreakRemaining: nextStreak,
             lastBotReplyAtMs: Date.now(),
             inConversationMode: nextConversationMode,
-            lastInterlocutorId: userId,
+            lastInterlocutorId: shouldRestNow ? null : userId,
+            messagesSentInSession: shouldRestNow ? 0 : updatedSessionCount,
+            restingUntilMs: nextRestingUntilMs,
           }),
         ]);
         const updated = await extractAndUpdateMemories(

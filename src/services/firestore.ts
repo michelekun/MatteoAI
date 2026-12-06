@@ -30,9 +30,12 @@ export interface ConversationState {
   activeStreakRemaining: number;
   lastBotReplyAtMs: number;
   inConversationMode: boolean;
-  lastInterlocutorId?: string;
+  lastInterlocutorId?: string | null;
   lastTopicThreadId?: number;
   pendingVoice?: PendingVoiceInfo | null;
+  messagesSentInSession?: number;
+  restingUntilMs?: number;
+  restEndedAtMs?: number;
 }
 
 function parseServiceAccount(raw: string): Record<string, string> {
@@ -338,6 +341,12 @@ export async function getConversationState(
       state.pendingVoice && typeof state.pendingVoice === 'object'
         ? (state.pendingVoice as PendingVoiceInfo)
         : null,
+    messagesSentInSession:
+      typeof state.messagesSentInSession === 'number' ? state.messagesSentInSession : 0,
+    restingUntilMs:
+      typeof state.restingUntilMs === 'number' ? state.restingUntilMs : 0,
+    restEndedAtMs:
+      typeof state.restEndedAtMs === 'number' ? state.restEndedAtMs : 0,
   };
 }
 
