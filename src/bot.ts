@@ -28,8 +28,8 @@ const MAX_REST_MS = 4 * 60 * 60_000; // 4 ore
 
 function getTypingPauseMs(text: string): number {
   const words = text.trim().split(/\s+/).filter(Boolean).length;
-  const baseMs = 3000 + Math.floor(Math.random() * 1001); // 3-4 secondi
-  const extraMs = Math.min(4000, words * 150); // +0.15s a parola fino a +4s extra
+  const baseMs = 6000 + Math.floor(Math.random() * 2001); // 6-8 secondi
+  const extraMs = Math.min(8000, words * 300); // +0.30s a parola fino a +8s extra
   return baseMs + extraMs;
 }
 
@@ -158,6 +158,7 @@ export function createBot(): Bot {
 
   bot.on('message:text', async (ctx) => {
     if (!ctx.from) return;
+    const requestStartMs = Date.now();
     const isGroup = ctx.chat.type === 'group' || ctx.chat.type === 'supergroup';
     const chatKey = isGroup ? `group_${ctx.chat.id}` : String(ctx.from.id);
     const userText = ctx.message.text.trim();
@@ -390,7 +391,14 @@ export function createBot(): Bot {
       for (let m = 0; m < decision.replies.length; m++) {
         if (m > 0) {
           await ctx.replyWithChatAction('typing');
-          await sleep(getTypingPauseMs(decision.replies[m]));
+          let pauseMs = getTypingPauseMs(decision.replies[m]);
+          if (config.isVercel) {
+            const elapsedMs = Date.now() - requestStartMs;
+            const remainingBudgetMs = Math.max(0, 48_000 - elapsedMs);
+            const remainingMsgs = decision.replies.length - m;
+            pauseMs = Math.min(pauseMs, Math.max(1500, Math.floor(remainingBudgetMs / remainingMsgs)));
+          }
+          await sleep(pauseMs);
         }
         const chunks = splitMessage(decision.replies[m]);
         for (let i = 0; i < chunks.length; i++) {
