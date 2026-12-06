@@ -306,12 +306,17 @@ export type ProactiveStarter =
   | { type: 'poll'; question: string; options: string[] };
 
 export async function generateProactiveStarter(
-  recentHeadlines: string[]
+  recentHeadlines: string[],
+  recentBotMessages: string[] = []
 ): Promise<ProactiveStarter | null> {
   const modePick = Math.floor(Math.random() * 4);
   const headlinesBlock =
     recentHeadlines.length > 0
       ? `\nNotizie italiane recenti disponibili:\n${recentHeadlines.map((h) => `- ${h}`).join('\n')}`
+      : '';
+  const avoidBlock =
+    recentBotMessages.length > 0
+      ? `\nMessaggi che hai già mandato di recente (NON ripetere gli stessi argomenti o notizie):\n${recentBotMessages.map((m) => `- ${m}`).join('\n')}`
       : '';
 
   const modeInstruction =
@@ -327,7 +332,7 @@ export async function generateProactiveStarter(
 Regole:
 - Linguaggio semplice, parlato, NIENTE emoji, lettera iniziale maiuscola.
 - Non presentarti e non sembrare un bot.
-- ${modeInstruction}${headlinesBlock}
+- ${modeInstruction}${headlinesBlock}${avoidBlock}
 
 Rispondi SOLO in JSON con uno di questi due formati:
 1) { "type": "message", "text": "..." }

@@ -36,6 +36,9 @@ export interface ConversationState {
   messagesSentInSession?: number;
   restingUntilMs?: number;
   restEndedAtMs?: number;
+  lastGroupMessageAtMs?: number;
+  lastProactiveAtMs?: number;
+  recentMemeUrls?: string[];
 }
 
 function parseServiceAccount(raw: string): Record<string, string> {
@@ -347,6 +350,13 @@ export async function getConversationState(
       typeof state.restingUntilMs === 'number' ? state.restingUntilMs : 0,
     restEndedAtMs:
       typeof state.restEndedAtMs === 'number' ? state.restEndedAtMs : 0,
+    lastGroupMessageAtMs:
+      typeof state.lastGroupMessageAtMs === 'number' ? state.lastGroupMessageAtMs : 0,
+    lastProactiveAtMs:
+      typeof state.lastProactiveAtMs === 'number' ? state.lastProactiveAtMs : 0,
+    recentMemeUrls: Array.isArray(state.recentMemeUrls)
+      ? state.recentMemeUrls.filter((u: unknown): u is string => typeof u === 'string')
+      : [],
   };
 }
 

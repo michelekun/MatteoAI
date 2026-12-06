@@ -261,8 +261,13 @@ export function createBot(): Bot {
         username: pendingVoice ? undefined : ctx.from.username,
       }),
       ...(typeof ctx.message.message_thread_id === 'number'
-        ? [updateConversationState(chatKey, { lastTopicThreadId: ctx.message.message_thread_id })]
-        : []),
+        ? [
+            updateConversationState(chatKey, {
+              lastTopicThreadId: ctx.message.message_thread_id,
+              lastGroupMessageAtMs: Date.now(),
+            }),
+          ]
+        : [updateConversationState(chatKey, { lastGroupMessageAtMs: Date.now() })]),
     ]);
 
     // Tra le 02:00 e le 08:00 (ora italiana) non risponde mai
