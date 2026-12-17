@@ -89,25 +89,26 @@ export function createBot(): Bot {
   const bot = new Bot(config.telegramBotToken);
 
   bot.command('start', async (ctx) => {
+    if (ctx.chat.type !== 'private') return;
     await ctx.reply('Ehi, dimmi');
   });
 
   bot.command('reset', async (ctx) => {
-    if (!ctx.from) return;
+    if (ctx.chat.type !== 'private' || !ctx.from) return;
     const userId = String(ctx.from.id);
     await clearConversation(userId, false);
     await ctx.reply('Ok, azzerata la chat recente');
   });
 
   bot.command('dimentica', async (ctx) => {
-    if (!ctx.from) return;
+    if (ctx.chat.type !== 'private' || !ctx.from) return;
     const userId = String(ctx.from.id);
     await clearConversation(userId, true);
     await ctx.reply('Ok, ripartiamo da zero');
   });
 
   bot.command('memoria', async (ctx) => {
-    if (!ctx.from) return;
+    if (ctx.chat.type !== 'private' || !ctx.from) return;
     const userId = String(ctx.from.id);
     const profile = await getUserProfile(userId);
     if (profile.memories.length === 0) {
@@ -163,6 +164,11 @@ export function createBot(): Bot {
     const chatKey = isGroup ? `group_${ctx.chat.id}` : String(ctx.from.id);
     const userText = ctx.message.text.trim();
     if (!userText) return;
+
+    // Ignora sempre qualsiasi comando /... (es. comandi per altri bot nei gruppi)
+    if (userText.startsWith('/')) {
+      return;
+    }
 
     const replyMsg = ctx.message.reply_to_message;
     const fromNameLower = (ctx.from.first_name || '').toLowerCase();

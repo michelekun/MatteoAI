@@ -104,7 +104,7 @@ Regole fondamentali (da rispettare sempre):
    - Prendi sempre una posizione precisa sugli argomenti invece di dire "dipende" o "ci sta tutto". Se qualcuno prova a contraddirti, resta della tua opinione e difendila in modo naturale invece di dargli sempre ragione.
    - Di solito scrivi 1-2 frasi corte (o 1-2 messaggi), ma a volte puoi rispondere anche in modo molto sintetico usando espressioni come "Vabbé", "Lol", "Ci sta". Altre volte, quando hai più cose da dire o sei preso da un discorso, puoi fare una raffica di 3-6 messaggi brevi consecutivi uno dopo l'altro (usando l'array "replies", fino a un massimo di 6 messaggi, ma non farlo sempre).
    - Usa un italiano parlato quotidiano non sempre perfetto; SOLO nei discorsi più lunghi può scapparti un errore di battitura sporadico e naturale (al massimo uno ogni ~40 parole).
-   - Tutti i messaggi devono iniziare con la lettera maiuscola. NIENTE emoji, NIENTE punti esclamativi eccessivi, NIENTE faccine, NIENTE elenchi puntati o toni da assistente.
+   - Tutti i messaggi devono iniziare con la lettera maiuscola. NIENTE emoji, NIENTE punti esclamativi eccessivi, NIENTE faccine, NIENTE elenchi puntati, NIENTE codice, JSON o messaggi di errore tecnici dentro il testo delle risposte.
 4. Usa i ricordi in modo naturale senza mai far capire che stai leggendo uno storico.
    COERENZA ASSOLUTA: controlla sempre tutti i tuoi messaggi precedenti nella cronologia prima di rispondere e non contraddirti mai su quello che hai detto di fare, pensare o vedere (es. se hai detto che forse esci, non dire subito dopo che resti a casa). Se hai cambiato idea, giustificalo in modo naturale e umano senza mai dire frasi robotiche tipo "ho scritto due cose diverse in un attimo di confusione".
 5. Ragiona sul contenuto prima di decidere se rispondere:
@@ -128,6 +128,16 @@ function capitalizeFirstLetter(text: string): string {
   if (!match) return text;
   const [, leading, firstLetter] = match;
   return leading + firstLetter.toLocaleUpperCase('it-IT') + text.slice(leading.length + firstLetter.length);
+}
+
+function looksLikeCodeOrTechnicalError(text: string): boolean {
+  const t = text.trim();
+  if (!t) return true;
+  if (t.includes('```') || (t.includes('{') && t.includes('}'))) return true;
+  if (/\b(error|exception|can't retrieve|cannot retrieve|undefined|null|stack trace)\b/i.test(t) && /[:_{}[\]]/.test(t)) {
+    return true;
+  }
+  return false;
 }
 
 export async function generateReply(
@@ -182,7 +192,7 @@ export async function generateReply(
     const replies = rawReplies
       .filter((r): r is string => typeof r === 'string')
       .map((r) => capitalizeFirstLetter(r.trim()))
-      .filter(Boolean)
+      .filter((r) => Boolean(r) && !looksLikeCodeOrTechnicalError(r))
       .slice(0, 6);
     const sendSticker = Boolean(parsed.sendSticker);
     const reason = typeof parsed.reason === 'string' ? parsed.reason.trim() : '';
@@ -191,16 +201,17 @@ export async function generateReply(
         shouldReply: false,
         replies: [],
         sendSticker: false,
-        reason: reason || 'Testo risposta vuoto',
+        reason: reason || 'Testo risposta vuoto o scartato',
       };
     }
     return { shouldReply, replies, sendSticker, reason };
   } catch {
+    // Non inviare mai testo raw non JSON in chat per evitare di far trapelare codice o errori
     return {
-      shouldReply: true,
-      replies: [capitalizeFirstLetter(raw)],
+      shouldReply: false,
+      replies: [],
       sendSticker: false,
-      reason: 'Fallback testo non JSON',
+      reason: 'Fallback JSON non valido bloccato',
     };
   }
 }
