@@ -21,6 +21,8 @@ const MAX_DELAY_LOCAL_MS = 300_000; // 5 minuti in locale / VPS
 const MIN_DELAY_VERCEL_MS = 10_000;
 const MAX_DELAY_VERCEL_MS = 22_000; // 10-22s su Vercel per lasciare margine a eventuali raffiche di messaggi sotto i 60s
 const CONVERSATION_REPLY_WINDOW_MS = 60_000; // 1 minuto
+const REPLY_WAVE_WINDOW_MS = 90_000; // finestra di 90s per limitare a max 1-2 risposte per raffica
+const MAX_REPLIES_PER_WAVE = 2;
 const STREAK_EXPIRY_MS = 30 * 60_000; // 30 minuti di inattività azzerano la streak
 const MAX_MESSAGES_BEFORE_REST = 10;
 const MIN_REST_MS = 2 * 60 * 60_000; // 2 ore
@@ -332,10 +334,23 @@ export function createBot(): Bot {
     );
     await sleep(delayMs);
 
-    const [freshHistoryRaw, chatProfile] = await Promise.all([
+    const [freshHistoryRaw, chatProfile, freshState] = await Promise.all([
       getRecentMessages(chatKey),
       isGroup ? getUserProfile(chatKey) : Promise.resolve(null),
+      getConversationState(chatKey),
     ]);
+
+    // Se ha già risposto a 1-2 messaggi negli ultimi 90s, non risponde a tutte le altre risposte
+    const afterSleepMs = Date.now();
+    const recentWaveReplies = (freshState.recentBotReplyTimestampsMs ?? []).filter(
+      (ts) => afterSleepMs - ts <= REPLY_WAVE_WINDOW_MS
+    );
+    if (recentWaveReplies.length >= MAX_REPLIES_PER_WAVE) {
+      console.log(
+        `[Skip reply wave cap] chat=${chatKey} user=${userId} recentWaveReplies=${recentWaveReplies.length}`
+      );
+      return;
+    }
     // Rimuove l'eventuale ultima copia del messaggio corrente appena salvato su Firestore per non duplicarlo nel prompt
     // e dopo un riposo ignora la vecchia conversazione leggendo solo i messaggi nuovi (a meno di tag su msg vecchio)
     const freshHistory = freshHistoryRaw.filter((m) =>
@@ -454,17 +469,25 @@ export function createBot(): Bot {
 
     const savedBotText =
       decision.replies.length > 0 ? decision.replies.join(' | ') : '[sticker]';
+    const replyTimestampMs = Date.now();
+    const updatedWaveTimestamps = [
+      ...(freshState.recentBotReplyTimestampsMs ?? []).filter(
+        (ts) => replyTimestampMs - ts <= 120_000
+      ),
+      replyTimestampMs,
+    ];
     const persistTask = (async () => {
       try {
         await Promise.all([
           saveSingleMessage(chatKey, 'model', savedBotText),
           updateConversationState(chatKey, {
             activeStreakRemaining: nextStreak,
-            lastBotReplyAtMs: Date.now(),
+            lastBotReplyAtMs: replyTimestampMs,
             inConversationMode: nextConversationMode,
             lastInterlocutorId: shouldRestNow ? null : userId,
             messagesSentInSession: shouldRestNow ? 0 : updatedSessionCount,
             restingUntilMs: nextRestingUntilMs,
+            recentBotReplyTimestampsMs: updatedWaveTimestamps,
           }),
         ]);
         const updated = await extractAndUpdateMemories(
