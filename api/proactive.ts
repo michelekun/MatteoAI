@@ -102,7 +102,7 @@ export default async function (_req: IncomingMessage, res: ServerResponse) {
       return;
     }
 
-    const { createBot } = await import('../src/bot.js');
+    const { createBot, flushDueDelayedReplies } = await import('../src/bot.js');
     const {
       getConversationState,
       getRecentMessages,
@@ -112,12 +112,15 @@ export default async function (_req: IncomingMessage, res: ServerResponse) {
     } = await import('../src/services/firestore.js');
     const { generateProactiveStarter } = await import('../src/services/gemini.js');
 
+    const bot = createBot();
+    const delayedSent = await flushDueDelayedReplies(bot);
+
     const allKeys = await listAllChatKeys();
     const groupKeys = allKeys.filter((k) => k.startsWith('group_'));
     if (groupKeys.length === 0) {
       res.statusCode = 200;
       res.setHeader('Content-Type', 'application/json');
-      res.end(JSON.stringify({ ok: true, skipped: 'no_groups' }));
+      res.end(JSON.stringify({ ok: true, delayedSent, skipped: 'no_groups' }));
       return;
     }
 
@@ -165,7 +168,6 @@ export default async function (_req: IncomingMessage, res: ServerResponse) {
       return;
     }
 
-    const bot = createBot();
     const threadOpt =
       typeof state.lastTopicThreadId === 'number'
         ? { message_thread_id: state.lastTopicThreadId }

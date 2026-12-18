@@ -7,8 +7,10 @@ import {
   getRandomSavedSticker,
   getRecentMessages,
   getUserProfile,
+  popDueDelayedReplies,
   saveSingleMessage,
   saveSticker,
+  scheduleDelayedReply,
   updateConversationState,
   updateMemories,
   upsertUserInfo,
@@ -24,9 +26,31 @@ const CONVERSATION_REPLY_WINDOW_MS = 60_000; // 1 minuto
 const REPLY_WAVE_WINDOW_MS = 90_000; // finestra di 90s per limitare a max 1-2 risposte per raffica
 const MAX_REPLIES_PER_WAVE = 2;
 const STREAK_EXPIRY_MS = 30 * 60_000; // 30 minuti di inattività azzerano la streak
+const TEN_MINUTES_MS = 10 * 60_000; // 10 minuti
+const LONG_DELAY_PROBABILITY = 0.5; // 50% di probabilità di rispondere dopo 10 minuti
 const MAX_MESSAGES_BEFORE_REST = 10;
 const MIN_REST_MS = 2 * 60 * 60_000; // 2 ore
 const MAX_REST_MS = 4 * 60 * 60_000; // 4 ore
+
+const ALLOWED_TOPIC_NAMES = new Set([
+  'general',
+  'generale',
+  'deathbattles',
+  'death battles',
+  'deathbattle',
+  'death battle',
+  'scaling & debate',
+  'scaling and debate',
+  'scaling',
+]);
+
+function normalizeTopicName(name: string): string {
+  return name.trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+function isAllowedTopicName(name: string): boolean {
+  return ALLOWED_TOPIC_NAMES.has(normalizeTopicName(name));
+}
 
 function getTypingPauseMs(text: string): number {
   const words = text.trim().split(/\s+/).filter(Boolean).length;
@@ -119,6 +143,22 @@ export function createBot(): Bot {
     }
     const list = profile.memories.map((m) => `- ${m}`).join('\n');
     await ctx.reply(list);
+  });
+
+  // Salva in silenzio i nomi dei topic quando vengono creati o rinominati
+  bot.on(['message:forum_topic_created', 'message:forum_topic_edited'], async (ctx) => {
+    const isGroup = ctx.chat.type === 'group' || ctx.chat.type === 'supergroup';
+    if (!isGroup) return;
+    const chatKey = `group_${ctx.chat.id}`;
+    const threadId = ctx.message.message_thread_id;
+    const topicName =
+      ctx.message.forum_topic_created?.name || ctx.message.forum_topic_edited?.name;
+    if (typeof threadId === 'number' && topicName) {
+      const state = await getConversationState(chatKey);
+      await updateConversationState(chatKey, {
+        topicNames: { ...(state.topicNames ?? {}), [String(threadId)]: topicName },
+      });
+    }
   });
 
   // Raccoglie in silenzio gli sticker visti nelle chat senza rispondere
@@ -279,6 +319,32 @@ export function createBot(): Bot {
         : [updateConversationState(chatKey, { lastGroupMessageAtMs: Date.now() })]),
     ]);
 
+    // Nei gruppi divisi in topic risponde solo in Generale, Deathbattles e Scaling & Debate
+    const isForumGroup = Boolean(
+      isGroup && ((ctx.chat as { is_forum?: boolean }).is_forum || ctx.message.is_topic_message)
+    );
+    const threadId = ctx.message.message_thread_id;
+    if (isForumGroup) {
+      const discoveredTopicName =
+        replyMsg?.forum_topic_created?.name || replyMsg?.forum_topic_edited?.name;
+      const knownTopicNames = { ...(rawState.topicNames ?? {}) };
+      if (typeof threadId === 'number' && discoveredTopicName) {
+        knownTopicNames[String(threadId)] = discoveredTopicName;
+        await updateConversationState(chatKey, { topicNames: knownTopicNames });
+      }
+
+      const isGeneralTopic = !ctx.message.is_topic_message || threadId === 1;
+      if (!isGeneralTopic) {
+        const topicName = typeof threadId === 'number' ? knownTopicNames[String(threadId)] : undefined;
+        if (!topicName || !isAllowedTopicName(topicName)) {
+          console.log(
+            `[Skip topic] chat=${chatKey} threadId=${threadId} name=${topicName ?? 'unknown'}`
+          );
+          return;
+        }
+      }
+    }
+
     // Tra le 02:00 e le 08:00 (ora italiana) non risponde mai
     const romeHour = getRomeHour();
     if (romeHour >= 2 && romeHour < 8) {
@@ -327,11 +393,38 @@ export function createBot(): Bot {
     const effectiveConversationMode = inConversationMode;
     const activityLevel = romeHour >= 23 || romeHour < 2 ? 'low' : 'normal';
 
+    // 50% di probabilità di rispondere dopo 10 minuti invece che dopo pochi secondi
+    const useLongDelay = Math.random() < LONG_DELAY_PROBABILITY;
+    if (useLongDelay && config.isVercel) {
+      await scheduleDelayedReply({
+        chatKey,
+        chatId: ctx.chat.id,
+        userId,
+        targetReplyMessageId,
+        ...(typeof threadId === 'number' ? { threadId } : {}),
+        userText,
+        storedUserText,
+        senderLabel,
+        isGroup,
+        isAddressedToBot,
+        isTaggedOnQuotedMessage,
+        ...(quotedMessage ? { quotedMessage } : {}),
+        activityLevel,
+        activeStreakRemaining,
+        effectiveConversationMode,
+        isWithinOneMinuteWindow,
+        isSameInterlocutor,
+        replyAfterMs: Date.now() + TEN_MINUTES_MS,
+      });
+      console.log(`[Scheduled 10m reply] chat=${chatKey} user=${userId}`);
+      return;
+    }
+
     // Attendi PRIMA di leggere la cronologia e generare la risposta, così se arrivano più messaggi vicini
     // Matteo legge sempre la cronologia più aggiornata e non si contraddice
-    const delayMs = getRandomDelayMs(
-      effectiveConversationMode || isWithinOneMinuteWindow
-    );
+    const delayMs = useLongDelay
+      ? TEN_MINUTES_MS
+      : getRandomDelayMs(effectiveConversationMode || isWithinOneMinuteWindow);
     await sleep(delayMs);
 
     const [freshHistoryRaw, chatProfile, freshState] = await Promise.all([
@@ -516,4 +609,112 @@ export function createBot(): Bot {
   });
 
   return bot;
+}
+
+export async function flushDueDelayedReplies(bot: Bot): Promise<number> {
+  const jobs = await popDueDelayedReplies(5);
+  let sentCount = 0;
+
+  for (const job of jobs) {
+    try {
+      const [profile, chatProfile, freshHistoryRaw, freshState] = await Promise.all([
+        getUserProfile(job.userId),
+        job.isGroup ? getUserProfile(job.chatKey) : Promise.resolve(null),
+        getRecentMessages(job.chatKey),
+        getConversationState(job.chatKey),
+      ]);
+
+      const nowMs = Date.now();
+      const recentWaveReplies = (freshState.recentBotReplyTimestampsMs ?? []).filter(
+        (ts) => nowMs - ts <= REPLY_WAVE_WINDOW_MS
+      );
+      if (recentWaveReplies.length >= MAX_REPLIES_PER_WAVE) {
+        continue;
+      }
+
+      const freshHistory = [...freshHistoryRaw];
+      for (let i = freshHistory.length - 1; i >= 0; i--) {
+        if (freshHistory[i]?.role === 'user' && freshHistory[i]?.text === job.storedUserText) {
+          freshHistory.splice(i, 1);
+          break;
+        }
+      }
+      const baseMemory = chatProfile ? chatProfile.baseMemory : profile.baseMemory;
+
+      const decision = await generateReply(job.storedUserText, freshHistory, profile.memories, {
+        userName: job.senderLabel,
+        isGroup: job.isGroup,
+        isAddressedToBot: job.isAddressedToBot,
+        isTaggedOnQuotedMessage: job.isTaggedOnQuotedMessage,
+        quotedMessage: job.quotedMessage,
+        activityLevel: job.activityLevel,
+        activeStreakRemaining: job.activeStreakRemaining,
+        inConversationMode: job.effectiveConversationMode,
+        isWithinOneMinuteWindow: job.isWithinOneMinuteWindow,
+        isSameInterlocutor: job.isSameInterlocutor,
+        thoughts: profile.thoughts,
+        baseMemory,
+      });
+
+      if (!decision.shouldReply) continue;
+
+      await bot.api.sendChatAction(job.chatId, 'typing', {
+        ...(typeof job.threadId === 'number' ? { message_thread_id: job.threadId } : {}),
+      });
+      await sleep(2000);
+
+      for (let m = 0; m < decision.replies.length; m++) {
+        if (m > 0) {
+          await bot.api.sendChatAction(job.chatId, 'typing', {
+            ...(typeof job.threadId === 'number' ? { message_thread_id: job.threadId } : {}),
+          });
+          await sleep(Math.min(getTypingPauseMs(decision.replies[m]), 6000));
+        }
+        const chunks = splitMessage(decision.replies[m]);
+        for (let i = 0; i < chunks.length; i++) {
+          await bot.api.sendMessage(job.chatId, chunks[i], {
+            ...(typeof job.threadId === 'number' ? { message_thread_id: job.threadId } : {}),
+            ...(m === 0 && i === 0
+              ? { reply_parameters: { message_id: job.targetReplyMessageId } }
+              : {}),
+          });
+        }
+      }
+
+      if (decision.sendSticker) {
+        const stickerId = await pickRandomSticker(bot);
+        if (stickerId) {
+          await bot.api.sendSticker(job.chatId, stickerId, {
+            ...(typeof job.threadId === 'number' ? { message_thread_id: job.threadId } : {}),
+            reply_parameters: { message_id: job.targetReplyMessageId },
+          });
+        }
+      }
+
+      const savedBotText =
+        decision.replies.length > 0 ? decision.replies.join(' | ') : '[sticker]';
+      const replyTimestampMs = Date.now();
+      const updatedWaveTimestamps = [
+        ...(freshState.recentBotReplyTimestampsMs ?? []).filter(
+          (ts) => replyTimestampMs - ts <= 120_000
+        ),
+        replyTimestampMs,
+      ];
+
+      await Promise.all([
+        saveSingleMessage(job.chatKey, 'model', savedBotText),
+        updateConversationState(job.chatKey, {
+          activeStreakRemaining: Math.max(0, (freshState.activeStreakRemaining ?? 1) - 1),
+          lastBotReplyAtMs: replyTimestampMs,
+          recentBotReplyTimestampsMs: updatedWaveTimestamps,
+          lastInterlocutorId: job.userId,
+        }),
+      ]);
+      sentCount++;
+    } catch (err) {
+      console.error('[Delayed reply job error]', err);
+    }
+  }
+
+  return sentCount;
 }

@@ -40,6 +40,29 @@ export interface ConversationState {
   lastProactiveAtMs?: number;
   recentMemeUrls?: string[];
   recentBotReplyTimestampsMs?: number[];
+  topicNames?: Record<string, string>;
+}
+
+export interface DelayedReplyJob {
+  id: string;
+  chatKey: string;
+  chatId: number;
+  userId: string;
+  targetReplyMessageId: number;
+  threadId?: number;
+  userText: string;
+  storedUserText: string;
+  senderLabel: string;
+  isGroup: boolean;
+  isAddressedToBot: boolean;
+  isTaggedOnQuotedMessage: boolean;
+  quotedMessage?: { author: string; text: string };
+  activityLevel: 'normal' | 'low';
+  activeStreakRemaining: number;
+  effectiveConversationMode: boolean;
+  isWithinOneMinuteWindow: boolean;
+  isSameInterlocutor: boolean;
+  replyAfterMs: number;
 }
 
 function parseServiceAccount(raw: string): Record<string, string> {
@@ -108,6 +131,33 @@ const db = getFirestore();
 
 const usersCollection = db.collection('users');
 const stickersCollection = db.collection('stickers');
+const delayedRepliesCollection = db.collection('delayedReplies');
+
+export async function scheduleDelayedReply(
+  job: Omit<DelayedReplyJob, 'id'>
+): Promise<void> {
+  await delayedRepliesCollection.add(job);
+}
+
+export async function popDueDelayedReplies(limit = 5): Promise<DelayedReplyJob[]> {
+  const nowMs = Date.now();
+  const snapshot = await delayedRepliesCollection
+    .where('replyAfterMs', '<=', nowMs)
+    .orderBy('replyAfterMs', 'asc')
+    .limit(limit)
+    .get();
+
+  if (snapshot.empty) return [];
+
+  const jobs: DelayedReplyJob[] = [];
+  const batch = db.batch();
+  for (const doc of snapshot.docs) {
+    jobs.push({ id: doc.id, ...(doc.data() as Omit<DelayedReplyJob, 'id'>) });
+    batch.delete(doc.ref);
+  }
+  await batch.commit();
+  return jobs;
+}
 
 export async function saveSticker(
   fileUniqueId: string,
@@ -361,6 +411,10 @@ export async function getConversationState(
     recentBotReplyTimestampsMs: Array.isArray(state.recentBotReplyTimestampsMs)
       ? state.recentBotReplyTimestampsMs.filter((n: unknown): n is number => typeof n === 'number')
       : [],
+    topicNames:
+      state.topicNames && typeof state.topicNames === 'object'
+        ? (state.topicNames as Record<string, string>)
+        : {},
   };
 }
 
